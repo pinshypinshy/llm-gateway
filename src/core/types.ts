@@ -1,14 +1,16 @@
 // 裏側（Backend）と HTTP の窓口の間で受け渡す型（設計書8章）。
 // HTTP のことも、個々の裏側のことも知らない。
 
+// Messages API の型は Beta 版を使う。SDK が流すイベントが Beta 版の型であり、
+// クライアントの Claude Code も `?beta=true` で送ってくるため。
 import type {
-  MessageParam,
-  OutputConfig,
-  RawMessageStreamEvent,
-  TextBlockParam,
-  ThinkingConfigParam,
-  ToolResultBlockParam,
-} from '@anthropic-ai/sdk/resources/messages';
+  BetaMessageParam,
+  BetaOutputConfig,
+  BetaRawMessageStreamEvent,
+  BetaTextBlockParam,
+  BetaThinkingConfigParam,
+  BetaToolResultBlockParam,
+} from '@anthropic-ai/sdk/resources/beta/messages/messages';
 
 /** 呼び出し元。どのキーで来たかを表す */
 export interface Caller {
@@ -19,12 +21,12 @@ export interface Caller {
  * Messages API のストリームイベント。
  * `ping` と `error` は HTTP の窓口が足すので、ここには含めない。
  */
-export type StreamEvent = RawMessageStreamEvent;
+export type StreamEvent = BetaRawMessageStreamEvent;
 
-export type Effort = NonNullable<OutputConfig['effort']>;
+export type Effort = NonNullable<BetaOutputConfig['effort']>;
 
 /** ツールの結果（段階2で使う） */
-export type ToolResult = ToolResultBlockParam;
+export type ToolResult = BetaToolResultBlockParam;
 
 /**
  * HTTP の検証を通った後の、整えたリクエスト。裏側はこれだけを見る。
@@ -33,11 +35,11 @@ export type ToolResult = ToolResultBlockParam;
 export interface ChatRequest {
   /** 裏側での実際のモデル名（設定の対応表で変換した後のもの） */
   readonly model: string;
-  readonly system: readonly TextBlockParam[];
+  readonly system: readonly BetaTextBlockParam[];
   /** 会話の全履歴。最後のメッセージが今回の入力になる */
-  readonly messages: readonly MessageParam[];
+  readonly messages: readonly BetaMessageParam[];
   /** Messages API の形のまま持つ。裏側の形への変換は、それぞれの裏側が行う */
-  readonly thinking?: ThinkingConfigParam;
+  readonly thinking?: BetaThinkingConfigParam;
   readonly effort?: Effort;
   /** Web 検索を有効にするか（キーの許可と `tools` の有無から、HTTP の窓口が決める） */
   readonly webSearch: boolean;
