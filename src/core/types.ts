@@ -1,0 +1,59 @@
+// 裏側（Backend）と HTTP の窓口の間で受け渡す型（設計書8章）。
+// HTTP のことも、個々の裏側のことも知らない。
+
+import type {
+  MessageParam,
+  OutputConfig,
+  RawMessageStreamEvent,
+  TextBlockParam,
+  ThinkingConfigParam,
+  ToolResultBlockParam,
+} from '@anthropic-ai/sdk/resources/messages';
+
+/** 呼び出し元。どのキーで来たかを表す */
+export interface Caller {
+  readonly keyName: string;
+}
+
+/**
+ * Messages API のストリームイベント。
+ * `ping` と `error` は HTTP の窓口が足すので、ここには含めない。
+ */
+export type StreamEvent = RawMessageStreamEvent;
+
+export type Effort = NonNullable<OutputConfig['effort']>;
+
+/** ツールの結果（段階2で使う） */
+export type ToolResult = ToolResultBlockParam;
+
+/**
+ * HTTP の検証を通った後の、整えたリクエスト。裏側はこれだけを見る。
+ * `stream` は HTTP の窓口だけが扱うので含めない。
+ */
+export interface ChatRequest {
+  /** 裏側での実際のモデル名（設定の対応表で変換した後のもの） */
+  readonly model: string;
+  readonly system: readonly TextBlockParam[];
+  /** 会話の全履歴。最後のメッセージが今回の入力になる */
+  readonly messages: readonly MessageParam[];
+  /** Messages API の形のまま持つ。裏側の形への変換は、それぞれの裏側が行う */
+  readonly thinking?: ThinkingConfigParam;
+  readonly effort?: Effort;
+  /** Web 検索を有効にするか（キーの許可と `tools` の有無から、HTTP の窓口が決める） */
+  readonly webSearch: boolean;
+}
+
+/** 裏側が1つのターンを処理する。HTTP のことは知らない */
+export interface Turn {
+  /**
+   * Messages API のストリームイベント。ツールの結果待ちに入っても終わらない。
+   * 失敗したときは、繰り返しの途中で `BackendError` を投げる。
+   */
+  readonly events: AsyncIterable<StreamEvent>;
+  submitToolResult(result: ToolResult): void;
+  abort(): Promise<void>;
+}
+
+export interface Backend<C extends Caller> {
+  startTurn(request: ChatRequest, caller: C): Promise<Turn>;
+}

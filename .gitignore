@@ -10,3 +10,6 @@ spike/*/work/
 config.toml
 .env
 .env.*
+
+# 型の検査の出力
+.tsbuild/
