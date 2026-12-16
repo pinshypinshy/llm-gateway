@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.DS_Store
+
+# 段階0の検証スクリプトの出力（CLI の記録を含む）
+spike/*/out/
+spike/*/work/
+
+# 本物の値を書いた設定（リポジトリには config.example.toml だけを置く）
+config.toml
+.env
+.env.*
