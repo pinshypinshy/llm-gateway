@@ -1,4 +1,1 @@
-{
-  "files": [],
-  "references": [{ "path": "./src/core" }]
-}
+{ "files": [], "references": [{ "path": "./src/core" }, { "path": "./src/backends/claude-cli" }, { "path": "./test" }] }

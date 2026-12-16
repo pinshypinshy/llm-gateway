@@ -1,0 +1,10 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "..",
+    "outDir": "../.tsbuild/test",
+    "types": ["node"]
+  },
+  "include": ["./**/*.ts"],
+  "references": [{ "path": "../src/core" }, { "path": "../src/backends/claude-cli" }]
+}

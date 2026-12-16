@@ -1,0 +1,115 @@
+// CLI の1つのターンを、core の Turn として扱う（設計書4章・8章）。
+
+import {
+  deleteSession,
+  query,
+  type Query,
+  type SDKResultMessage,
+  type SDKUserMessage,
+} from '@anthropic-ai/claude-agent-sdk';
+import type { MessageParam } from '@anthropic-ai/sdk/resources';
+import { BackendError } from '../../core/errors.ts';
+import type { ChatRequest, StreamEvent, ToolResult, Turn } from '../../core/types.ts';
+import { buildOptions } from './options.ts';
+import type { Upstream } from './upstream.ts';
+
+export interface TurnContext {
+  readonly upstream: Upstream;
+  readonly cwd: string;
+}
+
+export function startClaudeCliTurn(request: ChatRequest, ctx: TurnContext): Turn {
+  const input = toInput(request);
+  const abortController = new AbortController();
+  const q = query({
+    prompt: once(input),
+    options: buildOptions(request, { ...ctx, abortController }),
+  });
+  return {
+    events: run(q, ctx.cwd, abortController.signal),
+    submitToolResult(_result: ToolResult): void {
+      throw new BackendError('internal', 'tool results are not supported until stage 2');
+    },
+    async abort(): Promise<void> {
+      abortController.abort();
+      q.close();
+    },
+  };
+}
+
+/** 最後のメッセージを、CLI への入力にする */
+function toInput(request: ChatRequest): SDKUserMessage {
+  // 段階1の区切り2では、履歴のない1問だけを扱う。履歴は区切り3で transcript.ts が受け持つ
+  if (request.messages.length !== 1) {
+    throw new BackendError('invalid_request', 'conversation history is not supported yet');
+  }
+  const last = request.messages[0];
+  if (last === undefined || last.role !== 'user') {
+    throw new BackendError('invalid_request', 'the last message must be from the user');
+  }
+  return {
+    type: 'user',
+    // SDK の型は Beta でない版だが、CLI は中身をそのまま API に送る。
+    // Beta 版にしかないブロックの扱いは、HTTP の窓口の検証で絞る（区切り5）
+    message: { role: 'user', content: last.content as MessageParam['content'] },
+    parent_tool_use_id: null,
+  };
+}
+
+async function* once<T>(value: T): AsyncIterable<T> {
+  yield value;
+}
+
+async function* run(q: Query, cwd: string, signal: AbortSignal): AsyncGenerator<StreamEvent> {
+  let sessionId: string | undefined;
+  let sawStop = false;
+  let result: SDKResultMessage | undefined;
+  try {
+    try {
+      for await (const m of q) {
+        if (m.type === 'system' && m.subtype === 'init') {
+          sessionId = m.session_id;
+        } else if (m.type === 'stream_event') {
+          // サブエージェントのイベントは流さない（段階1では起きない想定）
+          if (m.parent_tool_use_id !== null) continue;
+          if (m.event.type === 'message_stop') sawStop = true;
+          yield m.event;
+        } else if (m.type === 'result') {
+          result = m;
+        }
+      }
+    } catch (e) {
+      if (signal.aborted) throw new BackendError('internal', 'turn aborted', { cause: e });
+      throw new BackendError('internal', 'CLI failed', { cause: e });
+    }
+  } finally {
+    q.close();
+    if (sessionId !== undefined) await removeTranscript(sessionId, cwd);
+  }
+
+  if (signal.aborted) throw new BackendError('internal', 'turn aborted');
+  if (result?.is_error) throw classifyError(result);
+  // 成功かどうかは、終了コードや subtype ではなく、message_stop が届いたかで判断する（設計書10章）
+  if (!sawStop) throw new BackendError('internal', 'message_stop was not received');
+}
+
+/** CLI が書いた、このターンの記録だけを消す（設計書10章） */
+async function removeTranscript(sessionId: string, cwd: string): Promise<void> {
+  try {
+    await deleteSession(sessionId, { dir: cwd });
+  } catch {
+    // CLI が記録を書く前に失敗した場合は、消すものがない。
+    // 消せなかったことの記録は、記録の仕組みを作る区切り5で足す
+  }
+}
+
+function classifyError(result: SDKResultMessage): BackendError {
+  const text = result.subtype === 'success' ? result.result : result.errors.join('\n');
+  // 段階0で確かめた形：ログインがないと、subtype は success のまま is_error だけが true になり、
+  // 結果の文に「Not logged in」が入る（設計書12章）
+  if (/not logged in/i.test(text)) {
+    return new BackendError('not_logged_in', 'CLI is not logged in');
+  }
+  // 利用上限に達したときの形は未確認。分かった時点で rate_limited を足す
+  return new BackendError('internal', `CLI reported an error (subtype: ${result.subtype})`);
+}

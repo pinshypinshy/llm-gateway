@@ -58,7 +58,7 @@ Claude Code ──/v1/messages──→ llm-gateway ──→ claude（CLI）─
 |---|---|
 | `system`、`messages`、`tools` | 変換して CLI に渡す（5〜6章） |
 | `model` | 設定の対応表で、裏側とモデルを決める。表にない名前は 404 |
-| `thinking`、`output_config.effort` | SDK の `thinking`・`effort` に対応づける |
+| `thinking`、`output_config.effort` | SDK の `thinking`・`effort` に対応づける。SDK に対応する形がない指定（`type: 'between_tools'`、`display: 'updates'`、`block_binding`）は 400 で拒否する |
 | `max_tokens`、`temperature` など、CLI に渡せないもの | 無視する。無視する項目はコードの一覧で管理する |
 | `tool_choice` の強制、出力形式の指定、Anthropic 側で動くツール（`web_search_*` など） | 意味が変わるので無視せず、400 で拒否する |
 
@@ -263,6 +263,7 @@ interface Backend<C extends Caller> {
 - 残さないもの：会話の中身、ツールの入力と結果、キー
 - CLI も会話の記録をディスクに書く。保存先は既定の場所（`~/.claude/projects/`）のままにし、ターンが終わったら消す。作業フォルダをサーバー専用にしているので、記録もサーバー専用のフォルダに入る
 - 消すのは、終わったターンの記録のファイル（`<セッションID>.jsonl`）だけにする。複数のターンが同じフォルダを使うので、フォルダの中身をまとめて消すと、動いている別のターンの記録まで消えるため
+- 消すには SDK の `deleteSession(セッションID, { dir: 作業フォルダ })` を使う。記録の置き場所を自分で組み立てずに済む
 - 6章の控えは、メモリだけに置き、ディスクには書かない
 
 ## 11. リポジトリの構成とテスト
@@ -304,6 +305,7 @@ CLI を模擬の API につなぐには、`ANTHROPIC_BASE_URL` とダミーの�
 - 裏側に渡す接続先を `{ kind: 'login' } | { kind: 'mock', baseUrl }` の型にする
 - 設定ファイルの型からは `mock` を作れないようにする。本番の起動で `mock` を選べないことを、コンパイラに守らせるため
 - テストでだけ `mock` を作る
+- `mock` のときは、`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` も渡し、テスト中に模擬の API 以外へ通信させない
 
 ### 必ず用意するテスト
 
@@ -344,6 +346,15 @@ CLI を模擬の API につなぐには、`ANTHROPIC_BASE_URL` とダミーの�
 | スキルがモデルから見えるか | `skills: []` でも省略しても、窓口ツールを呼んだ後まで、スキルの一覧は会話に書き添えられず、モデルは「使えるスキルはない」と答えた。起動時の情報の `skills` には、このマシンで見つかった20個が並ぶが、モデルに見せるものではない |
 | 題名を作るための呼び出し | `title` を指定しないと、履歴のない最初の質問で、題名を作るために Haiku が1回呼ばれた。指定すると呼ばれなかった。履歴から作り直した場合は、指定がなくても呼ばれなかった |
 | 会話の記録の保存先を分ける | `CLAUDE_CONFIG_DIR` に空のフォルダを指定すると、「Not logged in」となり動かなかった。このとき結果の `subtype` は `success` で、`is_error` だけが `true` だった |
+
+### 確認済み（2026-12-17、macOS x64、SDK 0.3.337、模擬の API）
+
+| 項目 | 結果 |
+|---|---|
+| 模擬の API への接続 | `ANTHROPIC_BASE_URL` とダミーのキーを渡すと、CLI は模擬の API にだけ、ダミーのキーで接続した。1問で届いたのは `POST /v1/messages` の1回だけだった |
+| SDK が流すイベントの型 | `BetaRawMessageStreamEvent`（Beta 版）。`core/` の型も Beta 版にそろえた |
+| 記録を消す | ターンの途中では、作業フォルダの記録が1つあり、`deleteSession` の後は0になった。`~/.claude/projects/` のほかのフォルダは変わらなかった |
+| 模擬の API での1問の所要時間 | マシンを起動してから最初の1回は約5.3秒、2回目以降は約0.6秒 |
 
 ### 未確認
 
