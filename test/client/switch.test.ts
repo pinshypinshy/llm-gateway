@@ -92,3 +92,9 @@ test('URL を知らない、キーのファイルが1つでない、settings.jso
   assert.equal(await readFile(settingsPath(), 'utf8'), '{ broken');
   assert.equal((await cli('on', 'not a url')).ok, false);
 });
+
+test('知らないサブコマンドには、osascript のエラーの形ではなく、使い方だけを標準エラー出力に書いて終了コード 1 で終わる', async () => {
+  const typo = await cli('satus');
+  assert.equal(typo.ok, false);
+  assert.equal(typo.out, 'llm-gateway: usage: llm-gateway on [URL] | off | status\n');
+});

@@ -11,6 +11,7 @@
 // macOS に最初から入っている JavaScript for Automation で動かし、ほかに何も入れずに済むようにしている。
 
 ObjC.import('Foundation');
+ObjC.import('stdlib');
 
 /** 経由するときに settings.json の env に書く項目。値が null のものは、URL を入れる */
 const ENV_ENTRIES = {
@@ -175,6 +176,12 @@ function listDir(path) {
   return items.isNil() ? [] : items.js.map((n) => n.js);
 }
 
+/**
+ * メッセージを標準エラー出力に書き、終了コード 1 で終わる。
+ * throw で終えると、osascript が「execution error: Error: … (-2700)」と包んで表示し、
+ * 使い方の誤りまで異常終了のように見えるため、自分で書いて終える。
+ */
 function fail(message) {
-  throw message;
+  $.NSFileHandle.fileHandleWithStandardError.writeData($(`llm-gateway: ${message}\n`).dataUsingEncoding($.NSUTF8StringEncoding));
+  $.exit(1);
 }
