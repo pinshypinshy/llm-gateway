@@ -8,12 +8,13 @@ import { ClaudeCliBackend } from '../../../src/backends/claude-cli/backend.ts';
 import { SERVER_NOTES } from '../../../src/backends/claude-cli/system-prompt.ts';
 import type { ChatRequest, StreamEvent } from '../../../src/core/types.ts';
 import { createCliWorkdir, type CliWorkdir } from '../../helpers/cli-workdir.ts';
+import { testOwner } from '../../helpers/owner.ts';
 import { MOCK_MODEL, startMockAnthropic, type MockAnthropic } from '../../mock-anthropic/server.ts';
 
 let mock: MockAnthropic;
 let workdir: CliWorkdir;
 let backend: ClaudeCliBackend;
-const caller = { keyName: 'test' };
+const caller = testOwner();
 
 before(async () => {
   mock = await startMockAnthropic();

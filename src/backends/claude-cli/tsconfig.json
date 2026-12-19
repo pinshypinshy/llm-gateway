@@ -3,8 +3,19 @@
   "compilerOptions": {
     "rootDir": ".",
     "outDir": "../../../.tsbuild/backends/claude-cli",
-    "types": ["node"]
+    "types": [
+      "node"
+    ]
   },
-  "include": ["./**/*.ts"],
-  "references": [{ "path": "../../core" }]
+  "include": [
+    "./**/*.ts"
+  ],
+  "references": [
+    {
+      "path": "../../core"
+    },
+    {
+      "path": "../../auth"
+    }
+  ]
 }

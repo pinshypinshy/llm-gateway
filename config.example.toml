@@ -1,0 +1,31 @@
+# llm-gateway の設定の例（値は架空のもの）。
+# 本物の設定は ~/.config/llm-gateway/config.toml に置く。リポジトリには入れない。
+# キーは別のファイル（~/.config/llm-gateway/keys.toml）にあり、`llm-gateway keys` で編集する。
+
+[listen]
+# 直接つなぐ用。CF-Connecting-IP を信用しない
+direct_port = 8787
+# cloudflared の転送先。CF-Connecting-IP を信用する
+tunnel_port = 8788
+
+# 省略したときの値
+[limits]
+max_turns = 4
+max_body_mb = 32
+tool_wait_minutes = 60
+
+# 認証の失敗の制限。直近 failure_window_minutes 分に max_failures 回失敗した接続元は、受け付けない
+[auth]
+max_failures = 10
+failure_window_minutes = 10
+
+[claude_cli]
+# CLI の作業フォルダ。サーバー専用の空フォルダにする（なければ起動時に作る）
+workdir = "~/.local/state/llm-gateway/cli-workdir"
+
+# クライアントに見せるモデル名と、裏側での実際のモデル名の対応表。
+# id には "claude" か "anthropic" を含める（Claude Code の /model に出すため）
+[[models]]
+id = "claude-sonnet-5-5"
+backend = "claude-cli"
+model = "claude-sonnet-5-5"

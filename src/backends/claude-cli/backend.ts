@@ -1,7 +1,8 @@
 // claude CLI の裏側（設計書8章）。
-// Backend<Owner> として実装する予定。Owner は区切り4で auth/ に作り、そのときに型を絞る。
+// 利用者本人のキーで来たリクエストだけを受け付けるよう、Backend<Owner> として実装する。
 
-import type { Backend, Caller, ChatRequest, Turn } from '../../core/types.ts';
+import type { Owner } from '../../auth/owner.ts';
+import type { Backend, ChatRequest, Turn } from '../../core/types.ts';
 import { startClaudeCliTurn } from './turn.ts';
 import type { Upstream } from './upstream.ts';
 
@@ -11,14 +12,14 @@ export interface ClaudeCliBackendOptions {
   readonly cwd: string;
 }
 
-export class ClaudeCliBackend implements Backend<Caller> {
+export class ClaudeCliBackend implements Backend<Owner> {
   readonly #options: ClaudeCliBackendOptions;
 
   constructor(options: ClaudeCliBackendOptions) {
     this.#options = options;
   }
 
-  async startTurn(request: ChatRequest, _caller: Caller): Promise<Turn> {
+  async startTurn(request: ChatRequest, _caller: Owner): Promise<Turn> {
     return startClaudeCliTurn(request, this.#options);
   }
 }

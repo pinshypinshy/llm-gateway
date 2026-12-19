@@ -1,0 +1,10 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "../.tsbuild/app",
+    "types": ["node"]
+  },
+  "include": ["./*.ts", "./http/**/*.ts"],
+  "references": [{ "path": "./core" }, { "path": "./auth" }, { "path": "./backends/claude-cli" }]
+}
