@@ -141,9 +141,15 @@ function messageKey(m: NormalizedMessage): string {
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
   if (typeof value !== 'object' || value === null) return value;
+  const record = value as Record<string, unknown>;
+  // ツールの結果：CLI は中身をテキストのブロックの配列で書き、is_error: false を書かない。
+  // クライアントは文字列で送り、is_error: false を付けることがある。どちらも意味は同じなのでそろえる
+  const isToolResult = record['type'] === 'tool_result';
   const out: Record<string, unknown> = {};
   for (const key of Object.keys(value).sort()) {
-    const v = (value as Record<string, unknown>)[key];
+    let v = record[key];
+    if (isToolResult && key === 'content' && typeof v === 'string') v = [{ type: 'text', text: v }];
+    if (isToolResult && key === 'is_error' && v === false) continue;
     if (key === 'cache_control' || v === null || v === undefined) continue;
     if (key === 'citations' && Array.isArray(v) && v.length === 0) continue;
     out[key] = canonical(v);

@@ -6,7 +6,9 @@ import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { ClaudeCliBackend } from '../../../src/backends/claude-cli/backend.ts';
+import { normalizeHistory, withModelToolNames } from '../../../src/backends/claude-cli/transcript.ts';
 import { CONTINUE_PROMPT } from '../../../src/backends/claude-cli/turn.ts';
+import { ToolNames } from '../../../src/backends/claude-cli/window-tools.ts';
 import type { ChatRequest, ClientTool, StreamEvent } from '../../../src/core/types.ts';
 import { createCliWorkdir, type CliWorkdir } from '../../helpers/cli-workdir.ts';
 import { testOwner } from '../../helpers/owner.ts';
@@ -210,4 +212,50 @@ test('ツールの呼び出しと結果を含む履歴が欠けずに API に届
   assert.equal(last?.role, 'user');
   assert.ok(JSON.stringify(last?.content).includes(CONTINUE_PROMPT));
   assert.deepEqual(await listSessions({ dir: workdir.cwd }), []);
+});
+
+/** API に送った messages を、比べやすい形にする（cache_control を除く） */
+function sentMessages(index: number): string[] {
+  const strip = (v: unknown): unknown =>
+    Array.isArray(v) ? v.map(strip)
+      : typeof v === 'object' && v !== null
+        ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'cache_control').map(([k, x]) => [k, strip(x)]))
+        : v;
+  return sent(index).messages.map((m) => JSON.stringify([m.role, strip(typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : m.content)]));
+}
+
+// 設計書6章の控え：ツールを挟んだ会話でも、前回 API に送った内容が、次の質問のリクエストの頭にそのまま入る
+test('ツールを挟んだ会話の次の質問でも、控えが結果のあとまで効く', { timeout: 60_000 }, async () => {
+  mock.enqueue(
+    { blocks: [{ type: 'tool_use', id: 'toolu_example_cache', name: 'mcp__client__Read', input: { path: '/example/c.txt' } }] },
+    { text: '中身はCでした。' },
+    { text: '次の答え' },
+  );
+  const question: BetaMessageParam = { role: 'user', content: 'c.txt を読んで' };
+  const turn = await backend.startTurn(request([question]), testOwner());
+  const it = turn.events[Symbol.asyncIterator]();
+  await readResponse(it);
+  // クライアントの Claude Code と同じく、結果は文字列で、is_error: false を付けて送る
+  const toolResult = { type: 'tool_result' as const, tool_use_id: 'toolu_example_cache', content: '中身C', is_error: false };
+  assert.equal(turn.resume([toolResult]), true);
+  while (!(await readResponse(it)).done);
+  const previous = sentMessages(mock.messageRequests.length - 1).slice(0, -1);
+
+  const history: BetaMessageParam[] = [
+    question,
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_example_cache', name: 'Read', input: { path: '/example/c.txt' } }] },
+    { role: 'user', content: [toolResult] },
+    { role: 'assistant', content: '中身はCでした。' },
+  ];
+  // 控えの、どのメッセージまでが一致するか（4つすべて＝ツールの結果とそのあとの答えまで）
+  const prepared = backend.cache.prepare(
+    withModelToolNames(normalizeHistory(history), new ToolNames(['Read'])),
+    { sessionId: 'session-example', cwd: workdir.cwd, model: MOCK_MODEL },
+  );
+  assert.equal(prepared.reusedMessages, 4);
+
+  await collect(request([...history, { role: 'user', content: '次の質問' }]));
+  const next = sentMessages(mock.messageRequests.length - 1);
+  // 前回送った内容（末尾の環境情報を除く）が、そのまま頭に入っている
+  assert.deepEqual(next.slice(0, previous.length), previous);
 });
