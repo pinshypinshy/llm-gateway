@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  llm-gateway を LaunchAgent で常駐させるときの例（設計書9章「常駐」）。値は架空のもの。
+  - Label、パス、ユーザー名を書き換えて ~/Library/LaunchAgents/ に置く
+  - launchd は利用者のシェルの設定を読まないので、node はフルパスで書き、PATH と HOME を指定する
+  - 設定は ~/.config/llm-gateway/config.toml、キーは ~/.config/llm-gateway/keys.toml から読む
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.example.llm-gateway</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/node</string>
+    <string>/Users/example/dev/llm-gateway/src/main.ts</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/Users/example/dev/llm-gateway</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key>
+    <string>/Users/example</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/Users/example/Library/Logs/llm-gateway/server.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/example/Library/Logs/llm-gateway/server.log</string>
+</dict>
+</plist>

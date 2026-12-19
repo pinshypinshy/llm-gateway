@@ -261,7 +261,8 @@ interface Backend<C extends Caller> {
 - LaunchAgent で常駐させる。`KeepAlive` を有効にし、Node はフルパスで指定する（launchd は利用者のシェルの設定を読まないため）
 - ログは `~/Library/Logs/llm-gateway/` に置く
 - LaunchDaemon にしない理由：CLI のログイン情報は利用者のキーチェーンにあると考えられ、ログインしていない状態では読めないおそれがあるため（未確認）
-- リポジトリには、架空のラベルで書いた plist の例だけを置く
+- リポジトリには、架空のラベルで書いた plist の例（`deploy/launchagent.example.plist`）だけを置く
+- 起動は `node src/main.ts`。`SIGTERM` で待ち受けを閉じ、動いているターンは接続が閉じたときの中断で止まる
 
 ### 負荷の制限
 
