@@ -508,6 +508,7 @@ CLI を模擬の API につなぐには、`ANTHROPIC_BASE_URL` とダミーの�
 | 待たせる方法 | 0.69〜1.30 秒（4回、中央値は約0.76秒）。`cache_read_input_tokens` は 1322 |
 | 作り直す方法（結果のあとに system のメッセージを付けた） | 2.00〜2.39 秒（4回、中央値は約2.07秒）。結果を待ったまま閉じたターンも控えにしてからは、`cache_read_input_tokens` は待たせる方法と同じ 1322（控えにする前は 694 で、2.8〜3.9 秒） |
 | 決めたこと | 差はツール1回あたり約1.3秒。Claude Code は結果のあとに毎回 system のメッセージを付けるので作り直す方法になるが、付けないクライアントのために、待たせる方法は残す（利用者が決めた） |
+| クライアントの Mac から（`client/llm-gateway on` で切り替えたもの） | トンネル経由で、`GET /v1/models` のあとに `/v1/messages` が4回届き、すべて 200。400 の送り直しはなくなった（`CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1` のため）。ツールを1回使い、その続きは待機中のターンで処理された（`resumed: true`、`cache_read_input_tokens` 約5.8万）。キーのない `/api/hello` も1回届き、401 を返した（何のための問い合わせかは確かめていない） |
 | 本物の Claude Code（直した後） | 2回とも、ファイルの読み取りとコマンドの実行がクライアント側で行われ、正しく答えた。履歴の部分にキャッシュが効いた（`cache_read_input_tokens` が約2.9万） |
 
 ### 確認済み（2026-12-19、macOS x64、SDK 0.3.337、本物のモデル `claude-sonnet-5-5`、LaunchAgent で常駐させたサーバー）
