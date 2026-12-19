@@ -360,6 +360,7 @@ interface Backend<C extends Caller> {
   - claude.ai のアカウントに登録したスキル（`anthropic-skills:` で始まるもの）が読み込まれない
   - claude.ai のコネクタ（Notion などの MCP）が読み込まれない。起動時に「claude.ai connectors are disabled because ANTHROPIC_API_KEY or another auth source is set」と表示される
   - 手元のファイルにあるもの（`CLAUDE.md`、`~/.claude/skills/`、プラグインのスキル）は読み込まれる
+  - クライアントの手元に登録した MCP のサーバーは使える。試し用の stdio の MCP のサーバーを `--mcp-config` で渡すと、そのツールがクライアント側で呼ばれ、結果がモデルに届いた
   - VS Code の拡張機能に効くかは、文書の間で書き方が食い違っており、確かめていない（12章「未確認」）
 
 ## 11. リポジトリの構成とテスト

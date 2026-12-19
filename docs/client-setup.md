@@ -33,5 +33,5 @@ llm-gateway status                       # 今どちらかを表示する
 - Claude Code の Remote Control は使えない
 - Claude Code の Web 検索（WebSearch）は使えない（禁止の設定を入れる）
 - デスクトップアプリには効かない。ターミナルの `claude` で使う
-- claude.ai のアカウントに登録したスキルと、claude.ai のコネクタ（Notion など）は読み込まれない。手元のファイルにある `CLAUDE.md` やスキルは読み込まれる
+- claude.ai のアカウントに登録したスキルと、claude.ai のコネクタ（Notion など）は読み込まれない。手元のファイルにある `CLAUDE.md` やスキル、手元に登録した MCP のサーバー（`claude mcp add`）は使える
 - 利用量は、サーバーのログインの枠から使われる。クライアントのログインは、`off` にすればそのまま使える
