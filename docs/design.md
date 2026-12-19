@@ -294,6 +294,37 @@ interface Backend<C extends Caller> {
 - モデル提供元のログイン用トークンらしい値が届いたら、記録にも転送にも使わず 401 を返す。ログイン用トークン（`sk-ant-oat…`）と API キー（`sk-ant-api…`）の両方を含めるため、`sk-ant-` で始まる値をすべて対象にする。接頭辞は広く知られた形に合わせたもので、公式の文書では確かめていない
 - `Owner` は、`private` のコンストラクターと `#` の項目を持つクラスにし、キーを確かめるメソッド（`Owner.authenticate`）だけが作る。外から作るコードや、同じ形のオブジェクトで代用するコードは、コンパイルが通らない（確かめた）
 
+### 使用量と上限
+
+キーごとに、使った量を API の料金に換算して数え、上限を超えたら断る。漏れたキーの被害と使いすぎを抑えるため。
+
+- 換算：トークン数を、種類（入力、キャッシュへの書き込み（5分・1時間）、キャッシュからの読み込み、出力）ごとの料金で金額（USD）にする（`src/usage/pricing.ts`）
+  - 料金表は、`config.toml` の `[[models]]` ごとの `price` に書き、コードに持たせない。料金が変わっても、設定を直すだけで済む。上限を確かめるのに使うので、省略できない
+  - 入力（キャッシュの読み書きを含む）が一定の長さを超える呼び出しは、全体を高い料金にする（`long_context`）。料金のページでは、Haiku 5.5 が10万トークンでこの形になっている
+  - 定額プランの利用枠がトークンからどう計算されるかは、公開されていない（ヘルプには、モデル・エフォート・会話の長さが影響するとだけある）。換算した金額は目安である
+- 数え方の細かいところ（`src/http/log.ts` の `UsageCollector`）
+  - モデルの呼び出しごとに、`message_start` と `message_delta` の `usage` から数える
+  - キャッシュへの書き込みの保持時間ごとの内訳は、`message_start` の `cache_creation` にしかない（12章）。内訳がない分と、あとの `message_delta` で増えた分は、1時間として数える。料金の高い側に倒すため
+  - Web 検索の応答は、CLI の複数の呼び出しを1つにまとめて流す（7章）ので、合計しか分からない。1つの呼び出しとして数えるので、`long_context` の判定は高い側に倒れる。検索そのものの料金（API では検索の回数ごとにかかる）は数えない
+  - 失敗や切断で終わったリクエストも、そこまでに使った分を数える
+- 枠：定額プランの枠の形に合わせる（ヘルプで確かめた。2026-12-19）
+  - 5時間の枠：キーごとに、枠が始まっていないときの最初のリクエストで始まり、5時間後に戻る。遡って数える形ではない
+  - 1週間の枠：決まった曜日・時刻で区切る。`config.toml` の `[usage]` に書く（`weekly_reset = "wed 09:00"`、`utc_offset = "+09:00"`）。プランの戻る時刻（「設定 > 使用状況」に出る）に合わせることもできるが、合わせなくてよい（利用者が決めた）。プランの枠を正確に真似るためのものではないため
+  - プランの残りの量とは連動しない。llm-gateway を通らない利用（claude.ai など）も同じプランの枠を使うが、見えない
+- 上限：キーごとに、5時間の枠と1週間の枠の金額を `keys.toml` に書く（`limit_five_hour_usd`、`limit_weekly_usd`）。どちらも省略でき、省略した枠には上限がない。`keys set-limit` で変え、キーのファイルの読み直しで、すぐに効く
+- 断るとき
+  - どのリクエストも、受けたときに確かめる。作業の途中の続き（ツールの結果）も止める（利用者が決めた）。待機中のターンには結果を渡さず、待機の上限で閉じる
+  - 流している途中の応答は切らない。そのため、最後のリクエストの分だけ、上限を超えることがある
+  - 429（`rate_limit_error`）と、枠が戻る時刻を書いた文、`retry-after`（戻るまでの秒数）を返す
+  - 1週間の枠で断るリクエストでは、5時間の枠を始めない
+- 帳簿（`src/usage/ledger.ts`）
+  - `~/.local/state/llm-gateway/usage.json`（`[usage]` の `file` で変えられる）に、キーごとに、作った日時、いまの5時間の枠と1週間の枠の合計、1時間ごとの合計（35日分）を置く。本人だけが読み書きできる権限にする
+  - 残すのは、キーの名前、作った日時、トークン数、換算した金額、リクエストの数だけ。会話の中身は書かない
+  - 同じ名前で発行し直したキーに、前のキーの使用量を引き継がないよう、作った日時が違えば別のキーとして始め直す
+  - 書くのはサーバーのプロセスだけ。記録するたびに、一時ファイルから置き換えて書く。書き出しに失敗したら、警告（`usage_save_failed`）を記録して続ける。コマンド（`usage`）は読むだけにして、2つのプロセスが同じファイルを書かないようにする
+  - 起動時に壊れていたら、起動を止める。黙って空として扱うと、上限まで使ったキーがまた使えるようになるため
+  - 5時間の枠を始めたことは、そのリクエストを記録するまで書き出さない。間でサーバーが止まると、枠の始まりは次のリクエストになる
+
 ### 管理画面からの操作
 
 キーの一覧・発行・失効は、サーバーの管理用の Web アプリ（別のリポジトリの server-console）からも行える。server-console は、このリポジトリのコマンドを決まった形で起動するだけで、キーを作る処理やキーのファイルの形を持たない。
@@ -301,8 +332,11 @@ interface Backend<C extends Caller> {
 - 境界は `keys … --json` の出力である。形を変えるときは `schemaVersion` を上げる
   - `add`：`{"schemaVersion":1,"key":{"name","created","webSearch"},"secret":"lgw-…"}`。`secret` がキーそのもので、このとき一度だけ出る
   - `revoke`：`{"schemaVersion":1,"revoked":"<名前>"}`
-  - `list`：`{"schemaVersion":1,"keys":[{"name","created","webSearch"}, …]}`。ハッシュは出さない
-  - 失敗：`{"schemaVersion":1,"error":{"code","message"}}`。`code` は `invalid_name`・`already_exists`・`not_found`（断った理由）、`usage`（使い方の誤り）、`failed`（ファイルの読み書きの失敗など）。終了コードは、使い方の誤りが 2、ほかの失敗が 1
+  - `list`：`{"schemaVersion":1,"keys":[{"name","created","webSearch","limits"}, …]}`。ハッシュは出さない。`limits` は `{"fiveHourUsd","weeklyUsd"}` で、上限のない枠は `null`
+  - `set-limit`：`{"schemaVersion":1,"key":{…}}`（`list` の1件と同じ形）。`--five-hour-usd`・`--weekly-usd` に金額か `none`（上限をなくす）を渡す。指定しなかった枠は変えない
+  - `usage`：`{"schemaVersion":1,"now","usage":[{"name","created","fiveHour","weekly","hourly"}, …]}`。いまあるキーだけを出す。`fiveHour`・`weekly` は `{"start","resetsAt","limitUsd","totals"}`（5時間の枠が始まっていなければ `start` と `resetsAt` は `null`）。`totals` は `{"costUsd","input","cacheRead","cacheWrite5m","cacheWrite1h","output","requests"}`。`hourly` は1時間ごとの `{"hour", …totals}`（古い順、使った時間だけ、35日分）
+  - `add` と `set-limit` の `key` にも `limits` が入る
+  - 失敗：`{"schemaVersion":1,"error":{"code","message"}}`。`code` は `invalid_name`・`already_exists`・`not_found`・`invalid_limit`（断った理由）、`usage`（使い方の誤り）、`failed`（ファイルの読み書きの失敗など）。終了コードは、使い方の誤りが 2、ほかの失敗が 1
 - 出力を書いたら `process.exit` を呼ばず、`process.exitCode` で終わる。POSIX ではパイプへの書き込みが非同期で、`process.exit` で終わると出力が切れるおそれがある（Node.js の文書の process の「A note on process I/O」）
 - キーのファイルの読み書きに、ロックはかけない。2つのコマンドが同時に書くと、片方の変更が失われうる。server-console は自分の呼び出しを1つずつ行い、手でコマンドを打つのと重なることはまれなので、受け入れる
 - llm-gateway に管理用の API を足さない理由：llm-gateway は Cloudflare Tunnel で外に出ているので、管理の入口を足すと狙われる面が広がる。server-console は Tailscale の中だけに出ていて、パスキーでの認証がある
@@ -392,6 +426,7 @@ src/
   http/                窓口、認証、SSE、エラーの変換
   core/                ChatRequest、Turn、Backend の型と、待機中のターンの管理
   auth/                キーの確認と、Owner の型
+  usage/               使用量の換算、枠、帳簿
   backends/claude-cli/ 起動設定、窓口ツール、transcript.ts
 test/
   mock-anthropic/      台本どおりに返す、模擬の Messages API
@@ -413,8 +448,9 @@ config.example.toml    架空の値で書いた例
   - 上限：同時ターン数（初期値4）、本文の大きさ（32MB）、ツールの結果の待機（60分）
   - 認証の失敗の制限：回数（初期値10）と時間（10分）
   - CLI の作業フォルダ
-  - モデル名の対応表：`[[models]]` ごとに、外に見せる名前、裏側、裏側での実際のモデル
-- Web 検索を許可するかは、設定ではなくキーのファイルでキーごとに決める（9章）
+  - モデル名の対応表：`[[models]]` ごとに、外に見せる名前、裏側、裏側での実際のモデル、料金表（`price`、必要なら `long_context`）
+  - 使用量：1週間の枠が戻る曜日・時刻と時差、帳簿の場所（9章「使用量と上限」）
+- Web 検索を許可するかと使用量の上限は、設定ではなくキーのファイルでキーごとに決める（9章）
 
 ### 模擬の API への接続
 
@@ -548,6 +584,13 @@ CLI を模擬の API につなぐには、`ANTHROPIC_BASE_URL` とダミーの�
 | ツールを挟んだ1往復（区切り2-1、`claude-haiku-5-5`） | HTTP の窓口から、ツール1つ（`Bash`）を渡すと、思考ブロックと `tool_use` が元の名前で届き、`stop_reason: tool_use` で終わった。モデルはクライアントが伝えた作業フォルダを使った。思考ブロックと `tool_use` を含む履歴に `tool_result` を付けて送ると受け付けられ、モデルは結果の中身を踏まえて答えた。2回目はキャッシュから1,285トークンを読んだ。作業フォルダに記録は残らなかった |
 | 結果を待つ CLI での1往復（区切り2-2、`claude-haiku-5-5`） | ツールを呼ぶ応答のあと、結果を送ると、待っていた CLI が続けた（記録の `resumed` が `true`）。続きの応答は約1.6秒で届いた（履歴から作り直した区切り2-1では約3.6秒） |
 | Tunnel を通したストリーム | Tunnel 経由でも、直接つないだ場合と同じく少しずつ届いた（データの塊25個が約0.5秒にわたって届き、最初の塊までは約1.3秒）。まとめられなかった |
+
+### 確認済み（2026-12-19、macOS x64、SDK 0.3.337、本物のモデル `claude-haiku-5-5`、使用量の数え方）
+
+| 項目 | 結果 |
+|---|---|
+| キャッシュへの書き込みの内訳 | `message_start` の `usage` に `cache_creation`（`ephemeral_5m_input_tokens`・`ephemeral_1h_input_tokens`）が入っていた。CLI が頼んだ書き込みは、すべて1時間だった（851トークン）。`message_delta` の `usage` には内訳がなく、`iterations` の中にだけあった |
+| 処理の場所 | `inference_geo` は `global` で、料金のページの標準の料金が当てはまる |
 
 ### 未確認
 

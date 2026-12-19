@@ -13,7 +13,7 @@ export const KEY_PREFIX = 'lgw-';
 export const KEY_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 /** 発行・失効を断った理由。`keys … --json` の出力で、呼び出し元（管理画面）が見分けるのに使う */
-export type KeyErrorCode = 'invalid_name' | 'already_exists' | 'not_found';
+export type KeyErrorCode = 'invalid_name' | 'already_exists' | 'not_found' | 'invalid_limit';
 
 export class KeyError extends Error {
   readonly code: KeyErrorCode;
@@ -32,6 +32,15 @@ export interface KeyRecord {
   readonly created: string;
   /** Web 検索を許可するか（設計書7章） */
   readonly webSearch: boolean;
+  /** 使用量の上限。API の料金に換算した USD。ないものは上限なし（設計書9章「使用量と上限」） */
+  readonly limits: KeyLimits;
+}
+
+export interface KeyLimits {
+  /** 5時間の枠 */
+  readonly fiveHourUsd?: number;
+  /** 1週間の枠 */
+  readonly weeklyUsd?: number;
 }
 
 const KeyFileSchema = z.strictObject({
@@ -42,6 +51,8 @@ const KeyFileSchema = z.strictObject({
         sha256: z.string().regex(/^[0-9a-f]{64}$/),
         created: z.string(),
         web_search: z.boolean(),
+        limit_five_hour_usd: z.number().min(0).optional(),
+        limit_weekly_usd: z.number().min(0).optional(),
       }),
     )
     .default([]),
@@ -62,6 +73,10 @@ export function parseKeyFile(text: string): KeyRecord[] {
     sha256: k.sha256,
     created: k.created,
     webSearch: k.web_search,
+    limits: {
+      ...(k.limit_five_hour_usd === undefined ? {} : { fiveHourUsd: k.limit_five_hour_usd }),
+      ...(k.limit_weekly_usd === undefined ? {} : { weeklyUsd: k.limit_weekly_usd }),
+    },
   }));
   const names = new Set<string>();
   for (const r of records) {
@@ -74,7 +89,14 @@ export function parseKeyFile(text: string): KeyRecord[] {
 export function serializeKeyFile(records: readonly KeyRecord[]): string {
   const header = '# llm-gateway のキー。`llm-gateway keys` で編集する。保存しているのはハッシュだけ\n';
   return header + stringify({
-    keys: records.map((r) => ({ name: r.name, sha256: r.sha256, created: r.created, web_search: r.webSearch })),
+    keys: records.map((r) => ({
+      name: r.name,
+      sha256: r.sha256,
+      created: r.created,
+      web_search: r.webSearch,
+      ...(r.limits.fiveHourUsd === undefined ? {} : { limit_five_hour_usd: r.limits.fiveHourUsd }),
+      ...(r.limits.weeklyUsd === undefined ? {} : { limit_weekly_usd: r.limits.weeklyUsd }),
+    })),
   }) + '\n';
 }
 
@@ -114,6 +136,7 @@ export function addKey(
     sha256: hashKey(key),
     created: (options.now ?? new Date()).toISOString(),
     webSearch: options.webSearch,
+    limits: {},
   };
   return { records: [...records, record], key };
 }
@@ -121,4 +144,25 @@ export function addKey(
 export function revokeKey(records: readonly KeyRecord[], name: string): KeyRecord[] {
   if (!records.some((r) => r.name === name)) throw new KeyError('not_found', `key "${name}" does not exist`);
   return records.filter((r) => r.name !== name);
+}
+
+/** 上限を変える。null は上限をなくす。指定しなかった枠は変えない */
+export function setLimits(
+  records: readonly KeyRecord[],
+  name: string,
+  change: { readonly fiveHourUsd?: number | null; readonly weeklyUsd?: number | null },
+): KeyRecord[] {
+  if (!records.some((r) => r.name === name)) throw new KeyError('not_found', `key "${name}" does not exist`);
+  for (const v of [change.fiveHourUsd, change.weeklyUsd]) {
+    if (typeof v === 'number' && !(Number.isFinite(v) && v >= 0)) throw new KeyError('invalid_limit', 'a limit must be a number of 0 or more');
+  }
+  return records.map((r) => {
+    if (r.name !== name) return r;
+    const five = change.fiveHourUsd === undefined ? r.limits.fiveHourUsd : change.fiveHourUsd ?? undefined;
+    const week = change.weeklyUsd === undefined ? r.limits.weeklyUsd : change.weeklyUsd ?? undefined;
+    return {
+      ...r,
+      limits: { ...(five === undefined ? {} : { fiveHourUsd: five }), ...(week === undefined ? {} : { weeklyUsd: week }) },
+    };
+  });
 }

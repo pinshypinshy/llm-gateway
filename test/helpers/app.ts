@@ -9,19 +9,31 @@ import type { Config } from '../../src/config.ts';
 import type { LogEntry } from '../../src/core/log.ts';
 import type { Backend } from '../../src/core/types.ts';
 import { createApp } from '../../src/http/app.ts';
+import { UsageLedger } from '../../src/usage/ledger.ts';
+import type { WeeklyReset } from '../../src/usage/windows.ts';
 
 export interface TestApp {
   readonly directUrl: string;
   readonly tunnelUrl: string;
   readonly logs: LogEntry[];
+  readonly usage: UsageLedger;
   close(): Promise<void>;
 }
 
 export const TEST_CONFIG: Pick<Config, 'limits' | 'auth' | 'models'> = {
   limits: { maxTurns: 4, maxBodyBytes: 1024 * 1024, toolWaitMs: 60_000 },
   auth: { maxFailures: 3, failureWindowMs: 60_000 },
-  models: [{ id: 'claude-example', backend: 'claude-cli', model: 'claude-mock-1' }],
+  models: [{
+    id: 'claude-example',
+    backend: 'claude-cli',
+    model: 'claude-mock-1',
+    // 100万トークンあたり 1 USD。テストで金額を数えやすくする（架空の値）
+    pricing: { base: { input: 1, cacheWrite5m: 1, cacheWrite1h: 1, cacheRead: 1, output: 1 } },
+  }],
 };
+
+/** 毎週月曜 0:00（UTC） */
+export const TEST_WEEKLY_RESET: WeeklyReset = { weekday: 1, minuteOfDay: 0, utcOffsetMinutes: 0 };
 
 /** Web 検索を許可したキーと、許可していないキー */
 export function testKeys(): { records: KeyRecord[]; searchKey: string; plainKey: string } {
@@ -35,9 +47,13 @@ export async function startTestApp(options: {
   keys: readonly KeyRecord[];
   config?: Partial<Pick<Config, 'limits' | 'auth' | 'models'>>;
   pingIntervalMs?: number;
+  now?: () => Date;
 }): Promise<TestApp> {
   const logs: LogEntry[] = [];
+  const usage = new UsageLedger(TEST_WEEKLY_RESET);
   const app = createApp({
+    usage,
+    ...(options.now === undefined ? {} : { now: options.now }),
     config: { ...TEST_CONFIG, ...options.config },
     keys: staticKeySource(options.keys),
     backend: options.backend,
@@ -50,6 +66,7 @@ export async function startTestApp(options: {
     directUrl: direct.url,
     tunnelUrl: tunnel.url,
     logs,
+    usage,
     async close() {
       await Promise.all([direct, tunnel].map(({ server }) => {
         server.closeAllConnections();

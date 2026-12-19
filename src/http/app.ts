@@ -13,6 +13,7 @@ import { clientId, presentedKey, type Listener } from './auth.ts';
 import { ApiError, fromBackendError, internalError } from './errors.ts';
 import { UsageCollector, type Logger, type RequestLog } from './log.ts';
 import { parseMessagesRequest, readJsonBody } from './request.ts';
+import type { Admission, UsageLedger } from '../usage/ledger.ts';
 
 /** 同時ターン数の上限を超えたときの retry-after（秒） */
 const TURN_LIMIT_RETRY_AFTER = 5;
@@ -25,7 +26,11 @@ export interface AppDeps {
   readonly keys: KeySource;
   readonly backend: Backend<Owner>;
   readonly logger: Logger;
+  /** キーごとの使用量と上限（設計書9章「使用量と上限」）。省略できないので、上限を確かめない窓口は作れない */
+  readonly usage: Pick<UsageLedger, 'admit' | 'record'>;
   readonly pingIntervalMs?: number;
+  /** テストで時刻を決めるため */
+  readonly now?: () => Date;
 }
 
 export type Handler = (req: IncomingMessage, res: ServerResponse) => void;
@@ -52,6 +57,7 @@ export function createApp(deps: AppDeps): App {
     onClose: (reason) => deps.logger({ event: 'warning', code: `waiting_turn_closed_${reason}` }),
   });
   const pingIntervalMs = deps.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
+  const now = deps.now ?? (() => new Date());
 
   async function handle(req: IncomingMessage, res: ServerResponse, listener: Listener): Promise<void> {
     const started = performance.now();
@@ -118,6 +124,11 @@ export function createApp(deps: AppDeps): App {
     const route = deps.config.models.find((m) => m.id === parsed.model);
     if (route === undefined) throw new ApiError(404, 'not_found_error', `Model '${parsed.model}' is not available.`);
 
+    // 上限は、作業の途中の続き（ツールの結果）も含めて、どのリクエストでも確かめる（設計書9章「使用量と上限」）
+    const usageKey = { name: owner.keyName, created: owner.keyCreated, limits: owner.limits };
+    const admission = deps.usage.admit(usageKey, now());
+    if (!admission.ok) throw limitError(admission, now());
+
     const chat: ChatRequest = {
       ...parsed.chat,
       model: route.model,
@@ -132,9 +143,15 @@ export function createApp(deps: AppDeps): App {
       throw new ApiError(429, 'rate_limit_error', 'Too many requests are running.', TURN_LIMIT_RETRY_AFTER);
     }
     const usage = new UsageCollector();
-    const outcome = parsed.stream
-      ? await streamTurn(res, turn, usage, pingIntervalMs)
-      : await respondWhole(res, turn, usage);
+    let outcome: Outcome;
+    try {
+      outcome = parsed.stream
+        ? await streamTurn(res, turn, usage, pingIntervalMs)
+        : await respondWhole(res, turn, usage);
+    } finally {
+      // 失敗や切断で終わったリクエストも、そこまでに使った分を数える
+      deps.usage.record(usageKey, now(), route.pricing, usage.calls);
+    }
     log.usage = usage.usage;
     log.toolUses = usage.toolUses;
     log.status = outcome === 'aborted' ? 499 : 200;
@@ -151,6 +168,17 @@ export function createApp(deps: AppDeps): App {
       };
     },
   };
+}
+
+function limitError(admission: Extract<Admission, { ok: false }>, at: Date): ApiError {
+  const window = admission.window === 'five_hour' ? '5-hour' : 'weekly';
+  const retryAfter = Math.max(1, Math.ceil((admission.resetsAt.getTime() - at.getTime()) / 1000));
+  return new ApiError(
+    429,
+    'rate_limit_error',
+    `This key has reached its ${window} usage limit. It resets at ${admission.resetsAt.toISOString()}.`,
+    retryAfter,
+  );
 }
 
 const AUTH_MESSAGES: Record<AuthFailure, string> = {

@@ -11,6 +11,7 @@ import { KEYS_PATH, loadConfig } from './config.ts';
 import { createApp } from './http/app.ts';
 import type { Listener } from './http/auth.ts';
 import { stdoutLogger } from './http/log.ts';
+import { openUsageStore } from './usage/store.ts';
 
 const HOST = '127.0.0.1';
 
@@ -18,6 +19,9 @@ async function main(): Promise<void> {
   const config = await loadConfig();
   // キーのファイルの変更は、リクエストのたびに確かめて反映する（設計書9章）
   const keys = await fileKeySource(KEYS_PATH, stdoutLogger);
+  // 使用量の帳簿。壊れていたら起動を止める（設計書9章「使用量と上限」）
+  const usage = await openUsageStore(config.usage.file, config.usage.weeklyReset, () =>
+    stdoutLogger({ event: 'warning', code: 'usage_save_failed' }));
   await mkdir(config.claudeCli.workdir, { recursive: true, mode: 0o700 });
 
   const backend = new ClaudeCliBackend({
@@ -26,7 +30,7 @@ async function main(): Promise<void> {
     cwd: config.claudeCli.workdir,
     logger: stdoutLogger,
   });
-  const app = createApp({ config, keys, backend, logger: stdoutLogger });
+  const app = createApp({ config, keys, backend, logger: stdoutLogger, usage });
 
   const servers: Server[] = [];
   const ports: Record<Listener, number> = { direct: config.listen.directPort, tunnel: config.listen.tunnelPort };

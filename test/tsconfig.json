@@ -21,6 +21,9 @@
       "path": "../src/backends/claude-cli"
     },
     {
+      "path": "../src/usage"
+    },
+    {
       "path": "../src"
     }
   ]

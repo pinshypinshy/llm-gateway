@@ -23,9 +23,28 @@ failure_window_minutes = 10
 # CLI の作業フォルダ。サーバー専用の空フォルダにする（なければ起動時に作る）
 workdir = "~/.local/state/llm-gateway/cli-workdir"
 
+# 使用量と上限（設計書9章「使用量と上限」）。キーごとの上限は keys.toml にあり、`llm-gateway keys set-limit` で変える
+[usage]
+# 1週間の枠が戻る曜日（sun〜sat）と時刻。定額プランの「設定 > 使用状況」に出るものに合わせてもよいが、合わせなくてよい
+weekly_reset = "wed 09:00"
+# weekly_reset の地方時の、UTC からの差
+utc_offset = "+09:00"
+# 使用量の帳簿（省略したときの値）
+file = "~/.local/state/llm-gateway/usage.json"
+
 # クライアントに見せるモデル名と、裏側での実際のモデル名の対応表。
 # id には "claude" か "anthropic" を含める（Claude Code の /model に出すため）
 [[models]]
 id = "claude-sonnet-5-5"
 backend = "claude-cli"
 model = "claude-sonnet-5-5"
+
+# 使用量を API の料金に換算するための料金表（100万トークンあたりの USD）。省略できない。
+# 値は Anthropic の料金のページに合わせる。入力が長い呼び出しの料金があるモデルは、
+# [models.long_context]（threshold_tokens と price）も書く
+[models.price]
+input = 2
+cache_write_5m = 2.5
+cache_write_1h = 4
+cache_read = 0.1
+output = 10

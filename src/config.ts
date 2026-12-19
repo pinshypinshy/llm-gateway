@@ -9,6 +9,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'smol-toml';
 import { z } from 'zod';
+import type { ModelPricing, Price } from './usage/pricing.ts';
+import { parseWeeklyReset, type WeeklyReset } from './usage/windows.ts';
 
 export const CONFIG_DIR = join(homedir(), '.config', 'llm-gateway');
 export const CONFIG_PATH = join(CONFIG_DIR, 'config.toml');
@@ -16,6 +18,14 @@ export const KEYS_PATH = join(CONFIG_DIR, 'keys.toml');
 
 const port = z.number().int().min(1).max(65535);
 const positiveInt = z.number().int().min(1);
+/** 100万トークンあたりの USD（設計書9章「使用量と上限」） */
+const PriceSchema = z.strictObject({
+  input: z.number().min(0),
+  cache_write_5m: z.number().min(0),
+  cache_write_1h: z.number().min(0),
+  cache_read: z.number().min(0),
+  output: z.number().min(0),
+});
 
 const ConfigSchema = z
   .strictObject({
@@ -50,11 +60,30 @@ const ConfigSchema = z
           backend: z.literal('claude-cli'),
           /** 裏側での実際のモデル名 */
           model: z.string().min(1),
+          /** 使用量を API の料金に換算するための料金表。上限を確かめるのに使うので、省略できない */
+          price: PriceSchema,
+          /** 入力が threshold_tokens を超える呼び出しの料金（Haiku 5.5 など） */
+          long_context: z.strictObject({ threshold_tokens: positiveInt, price: PriceSchema }).optional(),
         }),
       )
       .min(1),
+    usage: z.strictObject({
+      /** 1週間の枠が戻る曜日と時刻（`wed 09:00`）。プランの「設定 > 使用状況」に出るものに合わせてもよい */
+      weekly_reset: z.string(),
+      /** weekly_reset の地方時の、UTC からの差（`+09:00`） */
+      utc_offset: z.string(),
+      /** 使用量の帳簿 */
+      file: z.string().min(1).default('~/.local/state/llm-gateway/usage.json'),
+    }),
   })
   .superRefine((c, ctx) => {
+    if (parseWeeklyReset(c.usage.weekly_reset, c.usage.utc_offset) === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'weekly_reset must look like "wed 09:00" and utc_offset like "+09:00"',
+        path: ['usage'],
+      });
+    }
     if (c.listen.direct_port === c.listen.tunnel_port) {
       ctx.addIssue({ code: 'custom', message: 'direct_port and tunnel_port must differ', path: ['listen'] });
     }
@@ -69,6 +98,7 @@ export interface ModelRoute {
   readonly id: string;
   readonly backend: 'claude-cli';
   readonly model: string;
+  readonly pricing: ModelPricing;
 }
 
 export interface Config {
@@ -77,6 +107,7 @@ export interface Config {
   readonly auth: { readonly maxFailures: number; readonly failureWindowMs: number };
   readonly claudeCli: { readonly workdir: string };
   readonly models: readonly ModelRoute[];
+  readonly usage: { readonly weeklyReset: WeeklyReset; readonly file: string };
 }
 
 export function parseConfig(text: string): Config {
@@ -90,12 +121,36 @@ export function parseConfig(text: string): Config {
     },
     auth: { maxFailures: c.auth.max_failures, failureWindowMs: c.auth.failure_window_minutes * 60_000 },
     claudeCli: { workdir: expandHome(c.claude_cli.workdir) },
-    models: c.models.map((m) => ({ id: m.id, backend: m.backend, model: m.model })),
+    models: c.models.map((m) => ({
+      id: m.id,
+      backend: m.backend,
+      model: m.model,
+      pricing: {
+        base: price(m.price),
+        ...(m.long_context === undefined
+          ? {}
+          : { longContext: { thresholdTokens: m.long_context.threshold_tokens, price: price(m.long_context.price) } }),
+      },
+    })),
+    usage: {
+      weeklyReset: parseWeeklyReset(c.usage.weekly_reset, c.usage.utc_offset)!,
+      file: expandHome(c.usage.file),
+    },
   };
 }
 
 export async function loadConfig(path: string = CONFIG_PATH): Promise<Config> {
   return parseConfig(await readFile(path, 'utf8'));
+}
+
+function price(p: z.infer<typeof PriceSchema>): Price {
+  return {
+    input: p.input,
+    cacheWrite5m: p.cache_write_5m,
+    cacheWrite1h: p.cache_write_1h,
+    cacheRead: p.cache_read,
+    output: p.output,
+  };
 }
 
 function expandHome(path: string): string {

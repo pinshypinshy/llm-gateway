@@ -6,5 +6,5 @@
     "types": ["node"]
   },
   "include": ["./*.ts", "./http/**/*.ts"],
-  "references": [{ "path": "./core" }, { "path": "./auth" }, { "path": "./backends/claude-cli" }]
+  "references": [{ "path": "./core" }, { "path": "./auth" }, { "path": "./backends/claude-cli" }, { "path": "./usage" }]
 }

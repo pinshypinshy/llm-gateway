@@ -16,7 +16,7 @@ test('キーは接頭辞付きの32バイトの乱数で、保存するのはハ
   assert.ok(key.startsWith(KEY_PREFIX));
   assert.equal(Buffer.from(key.slice(KEY_PREFIX.length), 'base64url').length, 32);
   assert.deepEqual(records, [
-    { name: 'phone', sha256: hashKey(key), created: '2026-01-01T00:00:00.000Z', webSearch: false },
+    { name: 'phone', sha256: hashKey(key), created: '2026-01-01T00:00:00.000Z', webSearch: false, limits: {} },
   ]);
   assert.ok(!serializeKeyFile(records).includes(key));
 });
@@ -68,7 +68,7 @@ test('コマンドで発行・一覧・失効ができ、キーは一度だけ�
     assert.ok(!file.includes(key));
 
     const listed = await run(process.execPath, [cli, 'keys', 'list'], { env });
-    assert.match(listed.stdout, /^phone\tcreated=.*\tweb_search=true\n$/);
+    assert.match(listed.stdout, /^phone\tcreated=.*\tweb_search=true\tfive_hour_usd=none\tweekly_usd=none\n$/);
     assert.ok(!listed.stdout.includes(key));
 
     await run(process.execPath, [cli, 'keys', 'revoke', 'phone'], { env });
@@ -94,10 +94,12 @@ test('--json では、結果もエラーも1つの JSON で標準出力に書き
   try {
     const added = await json('keys', 'add', 'phone', '--web-search');
     assert.equal(added.code, 0);
-    const out = added.out as { schemaVersion: number; key: { name: string; created: string; webSearch: boolean }; secret: string };
+    const out = added.out as { schemaVersion: number; key: { name: string; created: string; webSearch: boolean; limits: unknown }; secret: string };
     assert.equal(out.schemaVersion, 1);
     assert.deepEqual(Object.keys(out).sort(), ['key', 'schemaVersion', 'secret']);
-    assert.deepEqual({ ...out.key, created: undefined }, { name: 'phone', created: undefined, webSearch: true });
+    assert.deepEqual({ ...out.key, created: undefined }, {
+      name: 'phone', created: undefined, webSearch: true, limits: { fiveHourUsd: null, weeklyUsd: null },
+    });
     assert.ok(out.secret.startsWith(KEY_PREFIX));
 
     const listed = await json('keys', 'list');

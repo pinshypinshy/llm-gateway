@@ -4,7 +4,7 @@
 
 import { timingSafeEqual } from 'node:crypto';
 import type { Caller } from '../core/types.ts';
-import { hashKey, type KeyRecord } from './keys.ts';
+import { hashKey, type KeyLimits, type KeyRecord } from './keys.ts';
 
 /**
  * モデル提供元のキーやログイン用トークンの接頭辞。
@@ -30,10 +30,15 @@ export class Owner implements Caller {
   readonly #brand = true;
   readonly keyName: string;
   readonly webSearch: boolean;
+  /** 使用量の帳簿で、同じ名前で発行し直したキーと見分けるのに使う */
+  readonly keyCreated: string;
+  readonly limits: KeyLimits;
 
   private constructor(record: KeyRecord) {
     this.keyName = record.name;
     this.webSearch = record.webSearch;
+    this.keyCreated = record.created;
+    this.limits = record.limits;
   }
 
   static authenticate(presented: string | undefined, keys: readonly KeyRecord[]): AuthResult {
