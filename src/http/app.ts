@@ -97,6 +97,7 @@ export function createApp(deps: AppDeps): App {
       const error = toApiError(e, deps.logger);
       log.status = error.status;
       log.result = error.type;
+      if (error.rejectReason !== undefined) log.rejectReason = error.rejectReason;
       if (!res.headersSent) sendError(res, error);
       else res.end();
     } finally {

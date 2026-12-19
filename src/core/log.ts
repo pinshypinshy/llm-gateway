@@ -25,6 +25,11 @@ export interface RequestLog {
   readonly resumed?: boolean;
   /** ok、エラーの種類、aborted（クライアントの切断）のどれか */
   readonly result: string;
+  /**
+   * 本文の検査で断ったときの理由（「Field 'x' is not supported.」など）。llm-gateway の検査が作る文だけで、
+   * 会話の中身は入らない。クライアントが何を送ってきて断られたかを、あとから調べるため（設計書10章「記録」）
+   */
+  readonly rejectReason?: string;
 }
 
 export interface WarningLog {

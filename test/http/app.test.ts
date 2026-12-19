@@ -138,6 +138,15 @@ describe('検証', () => {
     });
   }
 
+  test('本文の検査で断った理由は記録に残り、会話の中身は残らない', async () => {
+    const payload = JSON.parse(body({ unknown_field: 1 })) as { messages: unknown };
+    payload.messages = [{ role: 'user', content: 'secret-conversation-text' }];
+    await post('/v1/messages', JSON.stringify(payload));
+    const entry = app.logs.findLast((e): e is RequestLog => e.event === 'request');
+    assert.equal(entry?.rejectReason, "Field 'unknown_field' is not supported.");
+    assert.ok(!JSON.stringify(app.logs).includes('secret-conversation-text'));
+  });
+
   test('CLI に渡せない項目は無視し、モデル名を対応表で変え、system をブロックにそろえる', async () => {
     backend.enqueue(...textReply('ok'));
     const res = await post('/v1/messages', body({ temperature: 0.5, top_k: 3, system: '例の指示', output_config: { effort: 'low' } }));

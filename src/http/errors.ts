@@ -16,13 +16,16 @@ export class ApiError extends Error {
   readonly type: ApiErrorType;
   /** 秒の整数。429 のときに retry-after で返す */
   readonly retryAfter: number | undefined;
+  /** 記録に残してよい、断った理由。本文の検査（request.ts）で作ったものだけに付ける */
+  readonly rejectReason: string | undefined;
 
-  constructor(status: number, type: ApiErrorType, message: string, retryAfter?: number) {
+  constructor(status: number, type: ApiErrorType, message: string, retryAfter?: number, rejectReason?: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.type = type;
     this.retryAfter = retryAfter;
+    this.rejectReason = rejectReason;
   }
 
   toBody(): { type: 'error'; error: { type: ApiErrorType; message: string } } {

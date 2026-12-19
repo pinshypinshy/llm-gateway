@@ -170,5 +170,9 @@ export async function readJsonBody(req: IncomingMessage, maxBytes: number): Prom
   }
 }
 
-const invalid = (message: string): ApiError => new ApiError(400, 'invalid_request_error', message);
+/** 本文の検査で断る。文は llm-gateway が作るもの（項目の名前や場所）で、会話の中身を入れないので、理由として記録に残す */
+const invalid = (message: string): ApiError =>
+  new ApiError(400, 'invalid_request_error', message, undefined, message.slice(0, MAX_REJECT_REASON));
+/** 理由の文の長さの上限。思いがけず長い値が混ざっても、記録が膨らまないように */
+const MAX_REJECT_REASON = 300;
 const tooLarge = (): ApiError => new ApiError(413, 'request_too_large', 'Request body is too large.');
