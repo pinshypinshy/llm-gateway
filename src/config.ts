@@ -75,6 +75,12 @@ const ConfigSchema = z
       /** 使用量の帳簿 */
       file: z.string().min(1).default('~/.local/state/llm-gateway/usage.json'),
     }),
+    admin: z
+      .strictObject({
+        /** 管理の窓口の Unix ドメインソケット（設計書9章「管理画面からの操作」） */
+        socket: z.string().min(1).default('~/.local/state/llm-gateway/admin.sock'),
+      })
+      .prefault({}),
   })
   .superRefine((c, ctx) => {
     if (parseWeeklyReset(c.usage.weekly_reset, c.usage.utc_offset) === undefined) {
@@ -108,6 +114,7 @@ export interface Config {
   readonly claudeCli: { readonly workdir: string };
   readonly models: readonly ModelRoute[];
   readonly usage: { readonly weeklyReset: WeeklyReset; readonly file: string };
+  readonly admin: { readonly socket: string };
 }
 
 export function parseConfig(text: string): Config {
@@ -136,6 +143,7 @@ export function parseConfig(text: string): Config {
       weeklyReset: parseWeeklyReset(c.usage.weekly_reset, c.usage.utc_offset)!,
       file: expandHome(c.usage.file),
     },
+    admin: { socket: expandHome(c.admin.socket) },
   };
 }
 

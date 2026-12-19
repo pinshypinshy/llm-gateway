@@ -32,6 +32,10 @@ utc_offset = "+09:00"
 # 使用量の帳簿（省略したときの値）
 file = "~/.local/state/llm-gateway/usage.json"
 
+# 管理の窓口（設計書9章「管理画面からの操作」）。Unix ドメインソケットで、Tunnel からは届かない（省略したときの値）
+[admin]
+socket = "~/.local/state/llm-gateway/admin.sock"
+
 # クライアントに見せるモデル名と、裏側での実際のモデル名の対応表。
 # id には "claude" か "anthropic" を含める（Claude Code の /model に出すため）
 [[models]]

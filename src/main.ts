@@ -12,6 +12,7 @@ import { createApp } from './http/app.ts';
 import type { Listener } from './http/auth.ts';
 import { stdoutLogger } from './http/log.ts';
 import { openUsageStore } from './usage/store.ts';
+import { createAdminHandler, listenAdmin } from './admin/server.ts';
 
 const HOST = '127.0.0.1';
 
@@ -43,6 +44,11 @@ async function main(): Promise<void> {
     stdoutLogger({ event: 'listening', listener, port: ports[listener] });
     servers.push(server);
   }
+
+  // 管理の窓口。Unix ドメインソケットなので、Tunnel からは届かない（設計書9章「管理画面からの操作」）
+  const admin = await listenAdmin(config.admin.socket, createAdminHandler({ keysPath: KEYS_PATH, usage }));
+  stdoutLogger({ event: 'listening', listener: 'admin' });
+  servers.push(admin);
 
   const stop = (): void => {
     stdoutLogger({ event: 'stopping' });

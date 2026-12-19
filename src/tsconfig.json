@@ -5,6 +5,6 @@
     "outDir": "../.tsbuild/app",
     "types": ["node"]
   },
-  "include": ["./*.ts", "./http/**/*.ts"],
+  "include": ["./*.ts", "./http/**/*.ts", "./admin/**/*.ts"],
   "references": [{ "path": "./core" }, { "path": "./auth" }, { "path": "./backends/claude-cli" }, { "path": "./usage" }]
 }

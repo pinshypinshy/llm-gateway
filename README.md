@@ -6,6 +6,7 @@ Anthropic Messages API の形式でリクエストを受け付け、裏側の `c
 - ツールはクライアント側で実行する。モデルがツールを呼ぶと、その呼び出しをクライアントに返し、結果を受け取ってから続ける。サーバー側では、ファイルの操作もコマンドの実行もしない
 - キーはこのサーバーが発行し、ハッシュだけを保存する
 - キーごとに使用量を数え、5時間と1週間の枠に上限を設けられる
+- 管理の窓口（Unix ドメインソケット）から、管理画面がキーと使用量を扱える
 
 設計の判断は [docs/design.md](docs/design.md) にある。
 
@@ -54,6 +55,7 @@ npm run typecheck
 | `[auth]` | 省略可。認証の失敗の回数と、数える時間 |
 | `[claude_cli]` | CLI の作業フォルダ（サーバー専用の空フォルダ） |
 | `[usage]` | 1週間の枠が戻る曜日と時刻（`weekly_reset`）、その時差（`utc_offset`）、使用量の帳簿の場所（`file`、省略可） |
+| `[admin]` | 省略可。管理の窓口のソケットの場所（`socket`） |
 | `[[models]]` | クライアントに見せるモデル名（`id`）、裏側（`backend`）、裏側での実際のモデル名（`model`）、料金表（`price`。入力が長い呼び出しの料金があるモデルは `long_context` も） |
 
 - 料金表は、使用量を API の料金に換算するのに使う。値は Anthropic の料金のページに合わせる。省略できない
@@ -85,6 +87,17 @@ node src/cli.ts usage      # キーごとの、5時間の枠と1週間の枠の�
 - 5時間の枠は、キーごとに、最初のリクエストで始まり、5時間後に戻る。1週間の枠は、設定した曜日・時刻で戻る
 - 上限に達したキーには、作業の途中の続きも含めて 429 と戻る時刻を返す
 - 帳簿は `~/.local/state/llm-gateway/usage.json`。書くのはサーバーだけで、会話の中身は書かない
+
+## 管理の窓口
+
+サーバーは、`~/.local/state/llm-gateway/admin.sock` で管理の窓口を開く。ソケットの上で HTTP を話し、キーの一覧・発行・失効・上限の変更と、使用量の確認ができる。管理画面（server-console）はここに問い合わせる。
+
+- TCP のポートではないので、Tunnel からは届かない。ソケットは本人だけが読み書きできる権限にする
+- 応答の形は `--json` と同じ（設計書9章「管理画面からの操作」）
+
+```sh
+curl --unix-socket ~/.local/state/llm-gateway/admin.sock http://admin/usage
+```
 
 ## 常に動かす（LaunchAgent）
 
@@ -124,6 +137,7 @@ node src/main.ts    # LaunchAgent を使わずに動かす
 | `src/auth/` | キーの発行・確認と、本人であることを表す型（`Owner`） |
 | `src/backends/claude-cli/` | CLI の起動設定、窓口ツール、会話の記録の組み立て |
 | `src/usage/` | 使用量の換算、枠、帳簿 |
+| `src/admin/` | 管理の窓口と、キー・使用量の JSON の形 |
 | `client/` | クライアントの切り替えのコマンド |
 | `test/mock-anthropic/` | 台本どおりに返す、模擬の Messages API |
 | `spike/stage0/` | 段階0の検証スクリプト（本番のコードではない） |

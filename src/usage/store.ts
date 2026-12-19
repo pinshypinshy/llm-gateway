@@ -11,11 +11,12 @@ export async function openUsageStore(
   path: string,
   weeklyReset: WeeklyReset,
   onSaveError: () => void,
-): Promise<Pick<UsageLedger, 'admit' | 'record'>> {
+): Promise<Pick<UsageLedger, 'admit' | 'record' | 'view'>> {
   const ledger = new UsageLedger(weeklyReset, await readUsageFile(path));
   let chain: Promise<void> = Promise.resolve();
   return {
     admit: (key, now) => ledger.admit(key, now),
+    view: (key, now) => ledger.view(key, now),
     record(key, now, pricing, calls) {
       ledger.record(key, now, pricing, calls);
       const state = ledger.toState();

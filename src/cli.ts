@@ -12,11 +12,10 @@
 // 形を変えるときは schemaVersion を上げる（設計書9章「管理画面からの操作」）。
 
 import { parseArgs } from 'node:util';
-import {
-  addKey, KeyError, readKeyFile, revokeKey, setLimits, writeKeyFile, type KeyErrorCode, type KeyRecord,
-} from './auth/keys.ts';
+import { keySummary as summary, keyUsageJson, SCHEMA_VERSION, type JsonOutput, type KeyUsageJson, type WindowJson } from './admin/json.ts';
+import { addKey, KeyError, readKeyFile, revokeKey, setLimits, writeKeyFile } from './auth/keys.ts';
 import { KEYS_PATH, loadConfig } from './config.ts';
-import { readUsageFile, UsageLedger, type Totals, type WindowView } from './usage/ledger.ts';
+import { readUsageFile, UsageLedger } from './usage/ledger.ts';
 
 const USAGE = `usage:
   llm-gateway keys add <name> [--web-search] [--json]
@@ -24,43 +23,6 @@ const USAGE = `usage:
   llm-gateway keys list [--json]
   llm-gateway keys set-limit <name> [--five-hour-usd <usd|none>] [--weekly-usd <usd|none>] [--json]
   llm-gateway usage [--json]`;
-
-const SCHEMA_VERSION = 1;
-
-/** --json の出力。ハッシュは含めない */
-interface KeySummary {
-  readonly name: string;
-  readonly created: string;
-  readonly webSearch: boolean;
-  /** USD に換算した金額。null は上限なし */
-  readonly limits: { readonly fiveHourUsd: number | null; readonly weeklyUsd: number | null };
-}
-interface WindowJson {
-  /** 5時間の枠が始まっていなければ null */
-  readonly start: string | null;
-  readonly resetsAt: string | null;
-  readonly limitUsd: number | null;
-  readonly totals: Totals;
-}
-interface KeyUsageJson {
-  readonly name: string;
-  readonly created: string;
-  readonly fiveHour: WindowJson;
-  readonly weekly: WindowJson;
-  /** 1時間ごと（古い順。使った時間だけ）。直近35日分 */
-  readonly hourly: readonly ({ readonly hour: string } & Totals)[];
-}
-type Envelope<T> = { readonly schemaVersion: typeof SCHEMA_VERSION } & T;
-type JsonOutput =
-  | Envelope<{ readonly key: KeySummary; readonly secret: string }>
-  | Envelope<{ readonly key: KeySummary }>
-  | Envelope<{ readonly revoked: string }>
-  | Envelope<{ readonly keys: readonly KeySummary[] }>
-  | Envelope<{ readonly now: string; readonly usage: readonly KeyUsageJson[] }>
-  | Envelope<{
-    /** usage：使い方の誤り。failed：ファイルの読み書きの失敗など、ほかの失敗 */
-    readonly error: { readonly code: KeyErrorCode | 'usage' | 'failed'; readonly message: string };
-  }>;
 
 class UsageError extends Error {}
 
@@ -144,44 +106,17 @@ async function showUsage(json: boolean): Promise<void> {
   const records = await readKeyFile(KEYS_PATH);
   const ledger = new UsageLedger(config.usage.weeklyReset, await readUsageFile(config.usage.file));
   const now = new Date();
-  const usage = records.map((r): KeyUsageJson => {
-    const v = ledger.view({ name: r.name, created: r.created, limits: r.limits }, now);
-    return {
-      name: r.name,
-      created: r.created,
-      fiveHour: windowJson(v.fiveHour),
-      weekly: windowJson(v.weekly),
-      hourly: v.hourly.map((h) => ({ hour: h.hour.toISOString(), ...h.totals })),
-    };
-  });
+  const usage = records.map((r): KeyUsageJson => keyUsageJson(r, ledger.view({ name: r.name, created: r.created, limits: r.limits }, now)));
   if (json) return output({ schemaVersion: SCHEMA_VERSION, now: now.toISOString(), usage });
   for (const u of usage) {
     process.stdout.write(`${u.name}\n  5-hour: ${windowText(u.fiveHour)}\n  weekly: ${windowText(u.weekly)}\n`);
   }
 }
 
-function windowJson(w: WindowView): WindowJson {
-  return {
-    start: w.start?.toISOString() ?? null,
-    resetsAt: w.resetsAt?.toISOString() ?? null,
-    limitUsd: w.limitUsd,
-    totals: w.totals,
-  };
-}
-
 function windowText(w: WindowJson): string {
   const limit = w.limitUsd === null ? 'no limit' : `limit $${w.limitUsd}`;
   const resets = w.resetsAt === null ? 'not started' : `resets ${w.resetsAt}`;
   return `$${w.totals.costUsd.toFixed(4)} (${limit}, ${resets}, ${w.totals.requests} requests)`;
-}
-
-function summary(r: KeyRecord): KeySummary {
-  return {
-    name: r.name,
-    created: r.created,
-    webSearch: r.webSearch,
-    limits: { fiveHourUsd: r.limits.fiveHourUsd ?? null, weeklyUsd: r.limits.weeklyUsd ?? null },
-  };
 }
 
 function output(value: JsonOutput): void {

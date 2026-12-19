@@ -327,19 +327,29 @@ interface Backend<C extends Caller> {
 
 ### 管理画面からの操作
 
-キーの一覧・発行・失効は、サーバーの管理用の Web アプリ（別のリポジトリの server-console）からも行える。server-console は、このリポジトリのコマンドを決まった形で起動するだけで、キーを作る処理やキーのファイルの形を持たない。
+キーの一覧・発行・失効・上限の変更と使用量の確認は、サーバーの管理用の Web アプリ（別のリポジトリの server-console）からも行える。llm-gateway のサーバーが、管理の窓口を Unix ドメインソケットで開き、server-console がそこに問い合わせる（`src/admin/server.ts`）。server-console は、キーを作る処理やキーのファイルの形を持たない。
 
-- 境界は `keys … --json` の出力である。形を変えるときは `schemaVersion` を上げる
-  - `add`：`{"schemaVersion":1,"key":{"name","created","webSearch"},"secret":"lgw-…"}`。`secret` がキーそのもので、このとき一度だけ出る
-  - `revoke`：`{"schemaVersion":1,"revoked":"<名前>"}`
-  - `list`：`{"schemaVersion":1,"keys":[{"name","created","webSearch","limits"}, …]}`。ハッシュは出さない。`limits` は `{"fiveHourUsd","weeklyUsd"}` で、上限のない枠は `null`
-  - `set-limit`：`{"schemaVersion":1,"key":{…}}`（`list` の1件と同じ形）。`--five-hour-usd`・`--weekly-usd` に金額か `none`（上限をなくす）を渡す。指定しなかった枠は変えない
-  - `usage`：`{"schemaVersion":1,"now","usage":[{"name","created","fiveHour","weekly","hourly"}, …]}`。いまあるキーだけを出す。`fiveHour`・`weekly` は `{"start","resetsAt","limitUsd","totals"}`（5時間の枠が始まっていなければ `start` と `resetsAt` は `null`）。`totals` は `{"costUsd","input","cacheRead","cacheWrite5m","cacheWrite1h","output","requests"}`。`hourly` は1時間ごとの `{"hour", …totals}`（古い順、使った時間だけ、35日分）
-  - `add` と `set-limit` の `key` にも `limits` が入る
-  - 失敗：`{"schemaVersion":1,"error":{"code","message"}}`。`code` は `invalid_name`・`already_exists`・`not_found`・`invalid_limit`（断った理由）、`usage`（使い方の誤り）、`failed`（ファイルの読み書きの失敗など）。終了コードは、使い方の誤りが 2、ほかの失敗が 1
-- 出力を書いたら `process.exit` を呼ばず、`process.exitCode` で終わる。POSIX ではパイプへの書き込みが非同期で、`process.exit` で終わると出力が切れるおそれがある（Node.js の文書の process の「A note on process I/O」）
-- キーのファイルの読み書きに、ロックはかけない。2つのコマンドが同時に書くと、片方の変更が失われうる。server-console は自分の呼び出しを1つずつ行い、手でコマンドを打つのと重なることはまれなので、受け入れる
-- llm-gateway に管理用の API を足さない理由：llm-gateway は Cloudflare Tunnel で外に出ているので、管理の入口を足すと狙われる面が広がる。server-console は Tailscale の中だけに出ていて、パスキーでの認証がある
+- 窓口：`~/.local/state/llm-gateway/admin.sock`（`config.toml` の `[admin]` の `socket` で変えられる）。ソケットの上で HTTP を話す
+  - `GET /keys`：一覧
+  - `POST /keys`：発行。本文は `{"name","webSearch"}`
+  - `DELETE /keys/<名前>`：失効
+  - `PUT /keys/<名前>/limits`：上限の変更。本文は `{"fiveHourUsd","weeklyUsd"}`。`null` で上限をなくし、省略した枠は変えない
+  - `GET /usage`：使用量。サーバーがメモリに持っている最新の値を返す
+- 守り
+  - TCP のポートではないので、Cloudflare Tunnel からは届かない。外に出ているサーバーに管理の入口を足さない、という14章の判断は、TCP の窓口についてのもので、これとは両立する
+  - フォルダは本人だけが開ける権限（0700）、ソケットは本人だけが読み書きできる権限（0600）にする。同じ利用者のプロセスは使えるが、それらはキーのファイルも直接書けるので、守れる範囲は変わらない
+  - 本文は 16KB まで。知らない項目は 400 で断る。発行の応答には `cache-control: no-store` を付ける
+  - 起動時に、前に落ちたときのソケットのファイルが残っていれば消してから待ち受ける
+- キーのファイルを書き換える操作は、窓口の中で1つずつ順に行う。手でコマンドを打つのと重なると、片方の変更が失われうる（ロックはかけない）。重なることはまれなので、受け入れる
+- 応答の形は、コマンドの `--json` と同じ（`src/admin/json.ts` で共有する）。形を変えるときは `schemaVersion` を上げる
+  - 発行：`{"schemaVersion":1,"key":{…},"secret":"lgw-…"}`。`secret` がキーそのもので、このとき一度だけ出る
+  - 失効：`{"schemaVersion":1,"revoked":"<名前>"}`
+  - 一覧：`{"schemaVersion":1,"keys":[{"name","created","webSearch","limits"}, …]}`。ハッシュは出さない。`limits` は `{"fiveHourUsd","weeklyUsd"}` で、上限のない枠は `null`
+  - 上限の変更：`{"schemaVersion":1,"key":{…}}`（一覧の1件と同じ形）
+  - 使用量：`{"schemaVersion":1,"now","usage":[{"name","created","fiveHour","weekly","hourly"}, …]}`。いまあるキーだけを出す。`fiveHour`・`weekly` は `{"start","resetsAt","limitUsd","totals"}`（5時間の枠が始まっていなければ `start` と `resetsAt` は `null`）。`totals` は `{"costUsd","input","cacheRead","cacheWrite5m","cacheWrite1h","output","requests"}`。`hourly` は1時間ごとの `{"hour", …totals}`（古い順、使った時間だけ、35日分）
+  - 失敗：`{"schemaVersion":1,"error":{"code","message"}}`。`code` は `invalid_name`・`already_exists`・`not_found`・`invalid_limit`（断った理由）、`usage`（使い方の誤り）、`failed`（ファイルの読み書きの失敗など）。窓口の状態コードは 400・409・404・500、コマンドの終了コードは、使い方の誤りが 2、ほかの失敗が 1
+- コマンドは、出力を書いたら `process.exit` を呼ばず、`process.exitCode` で終わる。POSIX ではパイプへの書き込みが非同期で、`process.exit` で終わると出力が切れるおそれがある（Node.js の文書の process の「A note on process I/O」）
+- server-console にコマンドを起動させる形をやめた理由：server-console は、画面収録の許可を持つ起動用アプリを通して動き、その子プロセスにも許可が届く（server-console の設計書の観察による。Apple の文書では確かめていない）。コマンドとそのライブラリが、画面を撮れる立場で動いてしまう
 
 ### 公開
 
@@ -427,6 +437,7 @@ src/
   core/                ChatRequest、Turn、Backend の型と、待機中のターンの管理
   auth/                キーの確認と、Owner の型
   usage/               使用量の換算、枠、帳簿
+  admin/               管理の窓口と、キー・使用量の JSON の形
   backends/claude-cli/ 起動設定、窓口ツール、transcript.ts
 test/
   mock-anthropic/      台本どおりに返す、模擬の Messages API
@@ -450,6 +461,7 @@ config.example.toml    架空の値で書いた例
   - CLI の作業フォルダ
   - モデル名の対応表：`[[models]]` ごとに、外に見せる名前、裏側、裏側での実際のモデル、料金表（`price`、必要なら `long_context`）
   - 使用量：1週間の枠が戻る曜日・時刻と時差、帳簿の場所（9章「使用量と上限」）
+  - 管理の窓口のソケットの場所（9章「管理画面からの操作」）
 - Web 検索を許可するかと使用量の上限は、設定ではなくキーのファイルでキーごとに決める（9章）
 
 ### 模擬の API への接続
@@ -632,7 +644,8 @@ CLI を模擬の API につなぐには、`ANTHROPIC_BASE_URL` とダミーの�
 | `persistSession: false` で記録を書かせない | `sessionStore` と一緒に使えず、クライアントの履歴を読み込ませられない（SDK の型定義の説明による。試してはいない） |
 | `CLAUDE_CONFIG_DIR` で記録の保存先を分ける | ログインしたプランが使えなかった（12章） |
 | 管理画面（server-console）が `keys.toml` を直接書く | ファイルの形とキーの作り方を2つのリポジトリが持つことになり、食い違ってもコンパイルで気づけない（9章「管理画面からの操作」） |
-| llm-gateway に管理用の API を足す | Tunnel で外に出ているサーバーに、管理の入口が増える（9章「管理画面からの操作」） |
+| llm-gateway に管理用の TCP の API を足す | Tunnel で外に出ているサーバーに、管理の入口が増える。Unix ドメインソケットで開く（9章「管理画面からの操作」） |
+| 管理画面（server-console）が llm-gateway のコマンドを起動する | コマンドが server-console の子プロセスになり、画面収録の許可が届く（9章「管理画面からの操作」） |
 | キーのファイルの変更を、サーバーの再起動で反映する | 動いているターンが切れる（9章「キー」） |
 
 ## 15. 参考
