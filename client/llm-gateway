@@ -1,0 +1,180 @@
+#!/usr/bin/osascript -l JavaScript
+// クライアントの Claude Code を、llm-gateway 経由と直接の接続とで切り替える（設計書10章「クライアントの Claude Code の設定」）。
+//
+//   llm-gateway on [URL]   経由にする。URL は初回だけ指定する（~/.config/llm-gateway/url に覚える）
+//   llm-gateway off        直接の接続に戻す
+//   llm-gateway status     今どちらかを表示する
+//
+// ~/.claude/settings.json のうち、llm-gateway のための項目だけを足したり消したりし、ほかの設定には触れない。
+// 足す前の値は ~/.config/llm-gateway/client-state.json に取っておき、off で元に戻す。
+// 手元のファイルだけを書き換えるので、サーバーが止まっていても使える。
+// macOS に最初から入っている JavaScript for Automation で動かし、ほかに何も入れずに済むようにしている。
+
+ObjC.import('Foundation');
+
+/** 経由するときに settings.json の env に書く項目。値が null のものは、URL を入れる */
+const ENV_ENTRIES = {
+  ANTHROPIC_BASE_URL: null,
+  // /model の一覧を、サーバーの GET /v1/models から作らせる
+  CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: '1',
+  // context_management や defer_loading など、サーバーが受け付けない試験的な機能を送らせない。
+  // 送ると 400 が返り、Claude Code が送り直すので、そのぶん遅くなる（設計書12章）
+  CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1',
+};
+/** Claude Code の Web 検索は Anthropic 側で動くツールを使い、サーバーでは使えないので禁止する（設計書7章） */
+const DENIED_TOOL = 'WebSearch';
+
+function run(argv) {
+  const home = getenv('HOME');
+  if (!home) fail('HOME is not set.');
+  const configDir = getenv('CLAUDE_CONFIG_DIR') || `${home}/.claude`;
+  const paths = {
+    settings: `${configDir}/settings.json`,
+    ownDir: `${home}/.config/llm-gateway`,
+    url: `${home}/.config/llm-gateway/url`,
+    state: `${home}/.config/llm-gateway/client-state.json`,
+  };
+  const [command, arg] = argv;
+  if (command === 'on') return on(paths, arg);
+  if (command === 'off') return off(paths);
+  if (command === 'status') return status(paths);
+  fail('usage: llm-gateway on [URL] | off | status');
+}
+
+function on(paths, urlArg) {
+  let url = urlArg;
+  if (url === undefined) {
+    url = (readFile(paths.url) ?? '').trim();
+    if (url === '') fail('URL is not known yet. Run: llm-gateway on https://<your gateway>');
+  }
+  if (!/^https?:\/\/[^\s/]+(\/[^\s]*)?$/.test(url)) fail(`not a URL: ${url}`);
+  url = url.replace(/\/+$/, '');
+  const keyFile = findKeyFile(paths.ownDir);
+
+  const settings = readSettings(paths.settings);
+  // すでに経由しているなら、取っておいた元の値を使い続ける（off で、最初の状態に戻すため）
+  const state = readJson(paths.state) ?? snapshot(settings);
+
+  settings.env = isObject(settings.env) ? settings.env : {};
+  for (const [name, value] of Object.entries(ENV_ENTRIES)) settings.env[name] = value ?? url;
+  settings.apiKeyHelper = `cat ${shellQuote(keyFile)}`;
+  settings.permissions = isObject(settings.permissions) ? settings.permissions : {};
+  const deny = Array.isArray(settings.permissions.deny) ? settings.permissions.deny : [];
+  if (!deny.includes(DENIED_TOOL)) deny.push(DENIED_TOOL);
+  settings.permissions.deny = deny;
+
+  makeDir(paths.ownDir);
+  writeFile(paths.url, `${url}\n`);
+  writeFile(paths.state, `${JSON.stringify(state, null, 2)}\n`);
+  writeFile(paths.settings, `${JSON.stringify(settings, null, 2)}\n`);
+  return `on: Claude Code now goes through ${url} (key: ${keyFile}).\nStart a new Claude Code session for this to take effect.`;
+}
+
+function off(paths) {
+  const state = readJson(paths.state);
+  if (state === undefined) return 'off: already connecting directly.';
+  const settings = readSettings(paths.settings);
+
+  settings.env = isObject(settings.env) ? settings.env : {};
+  for (const name of Object.keys(ENV_ENTRIES)) restore(settings.env, name, state.env[name]);
+  if (Object.keys(settings.env).length === 0) delete settings.env;
+  restore(settings, 'apiKeyHelper', state.apiKeyHelper);
+  if (isObject(settings.permissions) && Array.isArray(settings.permissions.deny) && !state.deniedBefore) {
+    settings.permissions.deny = settings.permissions.deny.filter((t) => t !== DENIED_TOOL);
+    if (settings.permissions.deny.length === 0) delete settings.permissions.deny;
+    if (Object.keys(settings.permissions).length === 0) delete settings.permissions;
+  }
+
+  writeFile(paths.settings, `${JSON.stringify(settings, null, 2)}\n`);
+  removeFile(paths.state);
+  return 'off: Claude Code now connects directly.\nStart a new Claude Code session for this to take effect.';
+}
+
+function status(paths) {
+  const state = readJson(paths.state);
+  const settings = readSettings(paths.settings);
+  if (state === undefined) return 'off: connecting directly.';
+  const url = isObject(settings.env) ? settings.env.ANTHROPIC_BASE_URL : undefined;
+  return `on: going through ${url ?? '(ANTHROPIC_BASE_URL is missing; run llm-gateway on again)'}.`;
+}
+
+/** 経由する前の値。値がなかった項目は null にする */
+function snapshot(settings) {
+  const env = isObject(settings.env) ? settings.env : {};
+  const deny = isObject(settings.permissions) && Array.isArray(settings.permissions.deny) ? settings.permissions.deny : [];
+  return {
+    env: Object.fromEntries(Object.keys(ENV_ENTRIES).map((name) => [name, name in env ? env[name] : null])),
+    apiKeyHelper: 'apiKeyHelper' in settings ? settings.apiKeyHelper : null,
+    deniedBefore: deny.includes(DENIED_TOOL),
+  };
+}
+
+function restore(target, name, previous) {
+  if (previous === null || previous === undefined) delete target[name];
+  else target[name] = previous;
+}
+
+/** ~/.config/llm-gateway/ にある、ただ1つの .key ファイル */
+function findKeyFile(dir) {
+  const names = listDir(dir).filter((n) => n.endsWith('.key'));
+  if (names.length !== 1) {
+    fail(`expected exactly one .key file in ${dir}, found ${names.length}. Put the key issued for this machine there.`);
+  }
+  return `${dir}/${names[0]}`;
+}
+
+function readSettings(path) {
+  const settings = readJson(path) ?? {};
+  if (!isObject(settings)) fail(`${path} is not a JSON object.`);
+  return settings;
+}
+
+function readJson(path) {
+  const text = readFile(path);
+  if (text === undefined) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    fail(`${path} is not valid JSON (${e.message}). Nothing was changed.`);
+  }
+}
+
+function isObject(v) {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function shellQuote(s) {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+function getenv(name) {
+  const v = $.NSProcessInfo.processInfo.environment.objectForKey(name);
+  return v.isNil() ? undefined : v.js;
+}
+
+function readFile(path) {
+  const s = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null);
+  return s.isNil() ? undefined : s.js;
+}
+
+function writeFile(path, text) {
+  const ok = $(text).writeToFileAtomicallyEncodingError(path, true, $.NSUTF8StringEncoding, null);
+  if (!ok) fail(`could not write ${path}`);
+}
+
+function removeFile(path) {
+  $.NSFileManager.defaultManager.removeItemAtPathError(path, null);
+}
+
+function makeDir(path) {
+  $.NSFileManager.defaultManager.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(path, true, $(), null);
+}
+
+function listDir(path) {
+  const items = $.NSFileManager.defaultManager.contentsOfDirectoryAtPathError(path, null);
+  return items.isNil() ? [] : items.js.map((n) => n.js);
+}
+
+function fail(message) {
+  throw message;
+}

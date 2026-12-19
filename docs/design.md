@@ -344,7 +344,19 @@ interface Backend<C extends Caller> {
 - 普段は常に llm-gateway を経由させ、コマンドでいつでも直接の接続に切り替えられるようにする
 - 経由する設定は、クライアントの `~/.claude/settings.json` の `env` に書く。シェルの外から起動した場合（IDE の拡張機能など）にも効くようにするため
 - 切り替えのコマンド（`on`・`off`・`status`）は、この `env` のうち llm-gateway のための項目だけを足したり消したりし、ほかの設定には触れない。サーバーが止まっていても直接の接続に戻せるよう、手元のファイルだけを書き換える
-- 書く項目（接続先、キー、`/model` の一覧の問い合わせ、Web 検索の無効化など）と、コマンドの置き場所は、本物の Claude Code で確かめてから決める
+- コマンドは `client/llm-gateway`。macOS に最初から入っている JavaScript for Automation（`osascript -l JavaScript`）で動かし、クライアントに何も入れずに済むようにする。使い方は `docs/client-setup.md`
+- 書く項目（Claude Code の公式の文書で確かめた。2026-12-19）
+  - `env.ANTHROPIC_BASE_URL`：サーバーの URL
+  - `apiKeyHelper`：キーのファイルを読むコマンド（`cat <ファイル>`）。キーを `settings.json` に書かずに済む。Claude Code は、出力を `Authorization` と `x-api-key` の両方で送る。設定している間は、クライアントのログイン（定額プラン）の代わりにこのキーが使われる
+  - `env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`：`/model` の一覧を、サーバーの `GET /v1/models` から作らせる
+  - `env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`：`context_management` や `defer_loading` などの試験的な機能を送らせない。送ると、サーバーが受け付けない形では 400 になり、Claude Code が送り直すぶん遅くなる（12章）
+  - `permissions.deny` に `WebSearch`：Claude Code の Web 検索は Anthropic 側で動くツールを使い、サーバーでは使えないため（7章）
+- キーのファイルは、クライアントの `~/.config/llm-gateway/` にただ1つ置く。URL は初回の `on` で `~/.config/llm-gateway/url` に覚える
+- `on` の前の値は `~/.config/llm-gateway/client-state.json` に取っておき、`off` で元に戻す。もともと無かった項目は消し、もともと禁止していた `WebSearch` は残す
+- 公式の文書に書かれた制限
+  - 経由している間は、クライアントの Remote Control が使えない（`ANTHROPIC_BASE_URL` が Anthropic 以外を指すときや、`apiKeyHelper` があるとき）
+  - デスクトップアプリは `settings.json` の接続先を読まない
+  - VS Code の拡張機能に効くかは、文書の間で書き方が食い違っており、確かめていない（12章「未確認」）
 
 ## 11. リポジトリの構成とテスト
 
@@ -520,6 +532,7 @@ CLI を模擬の API につなぐには、`ANTHROPIC_BASE_URL` とダミーの�
 | `/model` の一覧は、`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1` を指定しないと問い合わせてこないか（指定したときに問い合わせてくることは確認済み） | 2 | 3章の説明を直す |
 | 本物の API が受け付けるツール名の長さ（73文字までは確認済み。CLI が送るのは128文字まで） | 2 | 上限を短くする |
 | `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` の公式の説明（SDK の型の説明にだけある） | 2 | SDK を更新するときに、ツールの結果で終わる履歴のテストで確かめる |
+| クライアントの `settings.json` の接続先が、VS Code の拡張機能にも効くか（設定の文書は「同じファイルを読む」、ゲートウェイの文書は拡張機能の設定を使うと書いている） | 2 | 拡張機能の設定の手順を足す |
 | 本物の Claude Code が送る履歴が、6章の控えと一致するか | 2 | 一致しない部分を調べ、比べる前にそろえる処理を足す |
 
 
