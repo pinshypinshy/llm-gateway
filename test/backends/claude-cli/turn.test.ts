@@ -40,6 +40,7 @@ test('履歴のない1問の答えが、ストリームのイベントとして�
       model: MOCK_MODEL,
       system: [{ type: 'text', text: 'あなたは例のアシスタントです。' }],
       messages: [{ role: 'user', content: 'こんにちは' }],
+      tools: [],
       webSearch: false,
     },
     caller,
@@ -90,7 +91,7 @@ test('API に送られるツールの一覧に、実行できるツールが含�
 /** 1つのターンを最後まで流し、答えの文を返す */
 async function runTurn(messages: ChatRequest['messages']): Promise<string> {
   const turn = await backend.startTurn(
-    { model: MOCK_MODEL, system: [{ type: 'text', text: 'example' }], messages, webSearch: false },
+    { model: MOCK_MODEL, system: [{ type: 'text', text: 'example' }], messages, tools: [], webSearch: false },
     caller,
   );
   let text = '';

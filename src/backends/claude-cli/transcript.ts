@@ -9,6 +9,7 @@ import type {
 } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import { randomUUID } from 'node:crypto';
 import { BackendError } from '../../core/errors.ts';
+import type { ToolNames } from './window-tools.ts';
 
 /**
  * 記録に書く CLI のバージョン。SDK 0.3.337 に同梱の CLI のもの。
@@ -16,8 +17,11 @@ import { BackendError } from '../../core/errors.ts';
  */
 const CLI_VERSION = '2.1.337';
 
-/** 段階1で履歴に入ってよいブロック。ツールのブロックは段階2で扱う */
-const ALLOWED_BLOCKS = new Set(['text', 'image', 'document', 'thinking', 'redacted_thinking']);
+/**
+ * 履歴に入ってよいブロック（設計書6章）。Anthropic 側で動くツールのブロック（server_tool_use など）は、
+ * CLI が作り直せないので入れない
+ */
+const ALLOWED_BLOCKS = new Set(['text', 'image', 'document', 'thinking', 'redacted_thinking', 'tool_use', 'tool_result']);
 
 export interface NormalizedMessage {
   readonly role: 'user' | 'assistant';
@@ -57,9 +61,25 @@ export function normalizeHistory(messages: readonly BetaMessageParam[]): Normali
 }
 
 function toBlock(block: BetaContentBlockParam): BetaContentBlockParam {
-  if (!('cache_control' in block)) return block;
-  const { cache_control: _dropped, ...rest } = block;
+  const { cache_control: _dropped, ...rest } = block as BetaContentBlockParam & { cache_control?: unknown };
+  // ツールの結果の中のブロックにも cache_control が付きうる
+  if (rest.type === 'tool_result' && Array.isArray(rest.content)) {
+    return { ...rest, content: rest.content.map((b) => toBlock(b as BetaContentBlockParam)) } as BetaContentBlockParam;
+  }
   return rest as BetaContentBlockParam;
+}
+
+/** 6章の手順1：履歴の tool_use の名前を、モデルから見える窓口ツールの名前にする */
+export function withModelToolNames(history: readonly NormalizedMessage[], names: ToolNames): NormalizedMessage[] {
+  return history.map((m) => ({
+    role: m.role,
+    content: m.content.map((b) => (b.type === 'tool_use' ? { ...b, name: names.toModel(b.name) } : b)),
+  }));
+}
+
+/** 履歴の tool_use の名前（窓口ツールの対応表を作るため） */
+export function toolUseNames(history: readonly NormalizedMessage[]): string[] {
+  return history.flatMap((m) => m.content.flatMap((b) => (b.type === 'tool_use' ? [b.name] : [])));
 }
 
 export interface TranscriptContext {

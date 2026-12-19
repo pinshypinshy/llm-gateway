@@ -1,12 +1,13 @@
 // ChatRequest から SDK の起動設定を作る（設計書5章）。
 
-import type { Options, ThinkingConfig } from '@anthropic-ai/claude-agent-sdk';
+import type { McpSdkServerConfigWithInstance, Options, ThinkingConfig } from '@anthropic-ai/claude-agent-sdk';
 import type { BetaThinkingConfigParam } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import { BackendError } from '../../core/errors.ts';
 import type { ChatRequest } from '../../core/types.ts';
 import { buildEnv } from './env.ts';
 import { buildSystemPrompt } from './system-prompt.ts';
 import type { Upstream } from './upstream.ts';
+import { WINDOW_SERVER, WINDOW_TOOLS_ALLOWED } from './window-tools.ts';
 
 /** 題名を作るための、別のモデルの呼び出しをさせないための固定の題名 */
 const TITLE = 'llm-gateway';
@@ -16,17 +17,20 @@ export interface LaunchContext {
   /** CLI の作業フォルダ（サーバー専用の空フォルダ） */
   readonly cwd: string;
   readonly abortController: AbortController;
+  /** 窓口ツールの MCP サーバー。クライアントのツールがないときは渡さない */
+  readonly window?: McpSdkServerConfigWithInstance;
 }
 
 export function buildOptions(request: ChatRequest, ctx: LaunchContext): Options {
   // サーバー側で実行できるツールは、許可したときの WebSearch だけ。
-  // 段階1には窓口ツールがないので、mcpServers は渡さない。
+  // クライアントのツールは窓口ツールとして渡し、CLI の中では実行しない（設計書5章）
   const tools = request.webSearch ? ['WebSearch'] : [];
+  const allowedTools = ctx.window === undefined ? tools : [...tools, WINDOW_TOOLS_ALLOWED];
   const options: Options = {
     model: request.model,
     systemPrompt: buildSystemPrompt(request.system),
     tools,
-    allowedTools: tools,
+    allowedTools,
     strictMcpConfig: true,
     settingSources: [],
     skills: [],
@@ -38,6 +42,7 @@ export function buildOptions(request: ChatRequest, ctx: LaunchContext): Options 
     env: buildEnv(ctx.upstream),
     abortController: ctx.abortController,
   };
+  if (ctx.window !== undefined) options.mcpServers = { [WINDOW_SERVER]: ctx.window };
   if (request.thinking !== undefined) options.thinking = toSdkThinking(request.thinking);
   if (request.effort !== undefined) options.effort = request.effort;
   return options;

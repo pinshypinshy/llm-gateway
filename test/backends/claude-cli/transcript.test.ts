@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildTranscript, normalizeHistory } from '../../../src/backends/claude-cli/transcript.ts';
+import { buildTranscript, normalizeHistory, toolUseNames, withModelToolNames } from '../../../src/backends/claude-cli/transcript.ts';
+import { ToolNames } from '../../../src/backends/claude-cli/window-tools.ts';
 import { BackendError } from '../../../src/core/errors.ts';
 
 const invalid = (e: unknown) => e instanceof BackendError && e.kind === 'invalid_request';
@@ -41,11 +42,39 @@ test('思考ブロックは署名ごとそのまま残す', () => {
   assert.deepEqual(out[1]?.content[0], thinking);
 });
 
-test('段階1では、ツールのブロックを含む履歴を拒否する', () => {
+test('ツールの呼び出しと結果を履歴に入れ、結果の中の cache_control も外す', () => {
+  const out = normalizeHistory([
+    { role: 'user', content: 'q' },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: { path: '/example' } }] },
+    {
+      role: 'user',
+      content: [{
+        type: 'tool_result',
+        tool_use_id: 'toolu_1',
+        content: [{ type: 'text', text: 'r', cache_control: { type: 'ephemeral' } }],
+        cache_control: { type: 'ephemeral' },
+      }],
+    },
+  ]);
+  assert.deepEqual(out[2]?.content, [{ type: 'tool_result', tool_use_id: 'toolu_1', content: [{ type: 'text', text: 'r' }] }]);
+  assert.deepEqual(toolUseNames(out), ['Read']);
+});
+
+test('履歴の tool_use の名前を、窓口ツールの名前にする', () => {
+  const history = normalizeHistory([
+    { role: 'user', content: 'q' },
+    { role: 'assistant', content: [{ type: 'text', text: 'a' }, { type: 'tool_use', id: 'toolu_1', name: 'Read', input: {} }] },
+  ]);
+  const out = withModelToolNames(history, new ToolNames(['Read']));
+  assert.deepEqual(out[1]?.content[1], { type: 'tool_use', id: 'toolu_1', name: 'mcp__client__Read', input: {} });
+  assert.deepEqual(out[1]?.content[0], { type: 'text', text: 'a' });
+});
+
+test('Anthropic 側で動くツールのブロックを含む履歴を拒否する', () => {
   assert.throws(
     () => normalizeHistory([
       { role: 'user', content: 'q' },
-      { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'x', input: {} }] },
+      { role: 'assistant', content: [{ type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: {} }] },
     ]),
     invalid,
   );

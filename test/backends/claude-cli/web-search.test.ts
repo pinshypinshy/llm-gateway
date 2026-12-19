@@ -33,7 +33,7 @@ test('検索をはさんだ応答が、1つの応答として届く', { timeout:
     { text: '検索結果によると、答えはこれです。' },
   );
   const turn = await backend.startTurn(
-    { model: MOCK_MODEL, system: [], messages: [{ role: 'user', content: '調べてください' }], webSearch: true },
+    { model: MOCK_MODEL, system: [], messages: [{ role: 'user', content: '調べてください' }], tools: [], webSearch: true },
     testOwner(),
   );
   const events: StreamEvent[] = [];

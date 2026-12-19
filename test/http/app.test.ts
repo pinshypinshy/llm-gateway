@@ -23,6 +23,12 @@ afterEach(async () => {
   await app.close();
 });
 
+const exampleTool = {
+  name: 'Read',
+  description: 'Read a file',
+  input_schema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+};
+
 const body = (extra: Record<string, unknown> = {}): string =>
   JSON.stringify({ model: 'claude-example', max_tokens: 100, messages: [{ role: 'user', content: 'こんにちは' }], ...extra });
 
@@ -106,8 +112,14 @@ describe('認証', () => {
 describe('検証', () => {
   const cases: [string, string, number][] = [
     ['知らない項目', body({ unknown_field: 1 }), 400],
-    ['tools', body({ tools: [{ name: 'x', input_schema: { type: 'object' } }] }), 400],
+    ['Anthropic 側で動くツール', body({ tools: [{ type: 'web_search_20250305', name: 'web_search' }] }), 400],
+    ['ツールの strict', body({ tools: [{ ...exampleTool, strict: true }] }), 400],
+    ['ツールの defer_loading', body({ tools: [{ ...exampleTool, defer_loading: true }] }), 400],
+    ['ツール名の重複', body({ tools: [exampleTool, exampleTool] }), 400],
+    ['ツール名に使えない文字', body({ tools: [{ ...exampleTool, name: 'a.b' }] }), 400],
     ['tool_choice の強制', body({ tool_choice: { type: 'any' } }), 400],
+    ['ツールがあるときの tool_choice none', body({ tools: [exampleTool], tool_choice: { type: 'none' } }), 400],
+    ['並列の呼び出しの禁止', body({ tools: [exampleTool], tool_choice: { type: 'auto', disable_parallel_tool_use: true } }), 400],
     ['出力形式の指定', body({ output_config: { format: { type: 'json_schema' } } }), 400],
     ['JSON でない本文', '{', 400],
     ['messages がない', JSON.stringify({ model: 'claude-example' }), 400],
@@ -134,12 +146,30 @@ describe('検証', () => {
     assert.equal(r?.effort, 'low');
   });
 
-  test('Web 検索は、許可したキーのときだけ有効にする', async () => {
+  test('Web 検索は、許可したキーの、ツールのないリクエストのときだけ有効にする', async () => {
     backend.enqueue(...textReply('a'));
     backend.enqueue(...textReply('b'));
+    backend.enqueue(...textReply('c'));
     await post('/v1/messages', body(), { 'x-api-key': keys.searchKey });
     await post('/v1/messages', body());
-    assert.deepEqual(backend.requests.map((r) => [r.keyName, r.request.webSearch]), [['search', true], ['plain', false]]);
+    await post('/v1/messages', body({ tools: [exampleTool] }), { 'x-api-key': keys.searchKey });
+    assert.deepEqual(
+      backend.requests.map((r) => [r.keyName, r.request.webSearch]),
+      [['search', true], ['plain', false], ['search', false]],
+    );
+  });
+
+  test('ツールの名前・説明・入力スキーマを、裏側に渡す', async () => {
+    backend.enqueue(...textReply('ok'));
+    const res = await post('/v1/messages', body({
+      tools: [{ ...exampleTool, cache_control: { type: 'ephemeral' } }, { type: 'custom', name: 'Other', input_schema: { type: 'object' } }],
+      tool_choice: { type: 'auto' },
+    }));
+    assert.equal(res.status, 200);
+    assert.deepEqual(backend.requests[0]?.request.tools, [
+      { name: 'Read', description: 'Read a file', inputSchema: exampleTool.input_schema },
+      { name: 'Other', inputSchema: { type: 'object' } },
+    ]);
   });
 });
 

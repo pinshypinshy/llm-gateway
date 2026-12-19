@@ -26,11 +26,11 @@ after(async () => {
   await workdir.cleanup();
 });
 
-async function ask(messages: unknown[], stream: boolean): Promise<Response> {
+async function ask(messages: unknown[], stream: boolean, extra: Record<string, unknown> = {}): Promise<Response> {
   return fetch(app.directUrl + '/v1/messages?beta=true', {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${keys.plainKey}` },
-    body: JSON.stringify({ model: 'claude-example', max_tokens: 1000, system: '例の指示', messages, stream }),
+    body: JSON.stringify({ model: 'claude-example', max_tokens: 1000, system: '例の指示', messages, stream, ...extra }),
   });
 }
 
@@ -64,4 +64,29 @@ test('stream: false でも答えが返る', { timeout: 60_000 }, async () => {
   assert.equal(res.status, 200);
   const msg = (await res.json()) as { content: { text: string }[] };
   assert.equal(msg.content[0]?.text, 'まとめた答え');
+});
+
+test('ツールを呼ぶ応答がクライアントの名前で届き、結果を送ると続きが届く', { timeout: 60_000 }, async () => {
+  const tools = [{ name: 'Bash', description: 'Run a command', input_schema: { type: 'object', properties: { command: { type: 'string' } } } }];
+  mock.enqueue(
+    { blocks: [{ type: 'tool_use', id: 'toolu_example_http', name: 'mcp__client__Bash', input: { command: 'ls' } }] },
+    { text: 'ファイルは2つです。' },
+  );
+  const question = { role: 'user', content: 'ファイルを数えて' };
+  const first = parseSse(await (await ask([question], true, { tools })).text());
+  const start = first.find((e) => e.event === 'content_block_start')?.data as { content_block: { type: string; name: string; id: string } };
+  assert.deepEqual([start.content_block.type, start.content_block.name, start.content_block.id], ['tool_use', 'Bash', 'toolu_example_http']);
+  assert.equal(first.at(-1)?.event, 'message_stop');
+
+  const second = await ask(
+    [
+      question,
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_example_http', name: 'Bash', input: { command: 'ls' } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_example_http', content: 'a.txt\nb.txt' }] },
+    ],
+    true,
+    { tools },
+  );
+  assert.equal(textOf(parseSse(await second.text())), 'ファイルは2つです。');
+  assert.ok(JSON.stringify(mock.messageRequests.at(-1)?.body).includes('a.txt\\nb.txt'));
 });

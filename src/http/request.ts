@@ -4,8 +4,7 @@
 import type { BetaMessageParam, BetaTextBlockParam } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import type { IncomingMessage } from 'node:http';
 import { z } from 'zod';
-import type { Effort } from '../core/types.ts';
-import type { ChatRequest } from '../core/types.ts';
+import type { ChatRequest, ClientTool, Effort } from '../core/types.ts';
 import { ApiError } from './errors.ts';
 
 /**
@@ -24,6 +23,19 @@ export const IGNORED_FIELDS = [
 
 const Block = z.looseObject({ type: z.string() });
 
+/**
+ * クライアントのツール。窓口ツールとして写せるもの（名前・説明・入力スキーマ）だけを受け付ける。
+ * `strict`、`defer_loading` など、CLI に渡せない指定は意味が変わるので拒否する（設計書3章）。
+ * 名前の文字は、窓口ツールの名前（`mcp__client__<名前>`）にしても崩れない範囲に限る。
+ */
+const Tool = z.strictObject({
+  type: z.literal('custom').optional(),
+  name: z.string().regex(/^[A-Za-z0-9_-]+$/),
+  description: z.string().optional(),
+  input_schema: z.looseObject({ type: z.literal('object') }),
+  cache_control: z.unknown().optional(),
+});
+
 const MessagesBody = z.looseObject({
   model: z.string().min(1),
   messages: z
@@ -38,7 +50,7 @@ const MessagesBody = z.looseObject({
   stream: z.boolean().optional(),
   thinking: z.looseObject({ type: z.string() }).optional(),
   output_config: z.looseObject({ effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).nullable().optional() }).optional(),
-  tools: z.array(z.unknown()).optional(),
+  tools: z.array(z.looseObject({})).optional(),
   tool_choice: z.looseObject({ type: z.string() }).optional(),
 });
 
@@ -68,11 +80,16 @@ export function parseMessagesRequest(raw: unknown): ParsedMessagesRequest {
   }
   const body = parsed.data;
 
-  // 段階1には窓口ツールがないので、tools は拒否する（設計書3章）
-  const hasTools = body.tools !== undefined && body.tools.length > 0;
-  if (hasTools) throw invalid('Tools are not supported yet.');
-  if (body.tool_choice !== undefined && body.tool_choice.type !== 'auto' && body.tool_choice.type !== 'none') {
-    throw invalid(`tool_choice '${body.tool_choice.type}' is not supported.`);
+  const tools = parseTools(body.tools ?? []);
+  const hasTools = tools.length > 0;
+  // CLI にはツールの使い方を強制する手段がないので、auto（指定なしと同じ）だけを受け付ける。
+  // none は、ツールがないときだけ意味が変わらない
+  if (body.tool_choice !== undefined) {
+    const { type, ...rest } = body.tool_choice;
+    const allowed = type === 'auto' || (type === 'none' && !hasTools);
+    if (!allowed) throw invalid(`tool_choice '${type}' is not supported.`);
+    const extra = Object.keys(rest)[0];
+    if (extra !== undefined) throw invalid(`tool_choice.${extra} is not supported.`);
   }
   // 出力形式の指定など、effort 以外の output_config は意味が変わるので拒否する
   for (const key of Object.keys(body.output_config ?? {})) {
@@ -87,10 +104,32 @@ export function parseMessagesRequest(raw: unknown): ParsedMessagesRequest {
     system,
     // 形は確かめた。ブロックの中身は裏側が許可する一覧で確かめる
     messages: body.messages as BetaMessageParam[],
+    tools,
     ...(body.thinking === undefined ? {} : { thinking: body.thinking as NonNullable<ChatRequest['thinking']> }),
     ...(effort === undefined ? {} : { effort }),
   };
   return { model: body.model, stream: body.stream ?? false, chat, hasTools };
+}
+
+function parseTools(raw: readonly Record<string, unknown>[]): ClientTool[] {
+  const names = new Set<string>();
+  return raw.map((t, i) => {
+    if (t['type'] !== undefined && t['type'] !== 'custom') {
+      // Anthropic 側で動くツール（web_search_* など）は、窓口ツールにできない
+      throw invalid(`Tool type '${String(t['type'])}' is not supported.`);
+    }
+    const parsed = Tool.safeParse(t);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      const where = ['tools', i, ...(issue?.path ?? [])].join('.');
+      const detail = issue?.code === 'unrecognized_keys' ? `field '${issue.keys.join("', '")}' is not supported` : (issue?.message ?? '');
+      throw invalid(`Invalid request: ${where} ${detail}`.trim());
+    }
+    const { name, description, input_schema } = parsed.data;
+    if (names.has(name)) throw invalid(`Tool name '${name}' is duplicated.`);
+    names.add(name);
+    return { name, ...(description === undefined ? {} : { description }), inputSchema: input_schema };
+  });
 }
 
 /** 本文を、上限の大きさまで読み、JSON として解釈する */

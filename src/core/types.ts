@@ -25,6 +25,17 @@ export type StreamEvent = BetaRawMessageStreamEvent;
 
 export type Effort = NonNullable<BetaOutputConfig['effort']>;
 
+/**
+ * クライアントが定義したツール。クライアント側で実行される（設計書5章「窓口ツールの定義」）。
+ * 名前・説明・入力スキーマだけを持ち、Anthropic 側で動くツールは含めない。
+ */
+export interface ClientTool {
+  readonly name: string;
+  readonly description?: string;
+  /** JSON Schema。裏側はそのまま写して使う */
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+}
+
 /** ツールの結果（段階2で使う） */
 export type ToolResult = BetaToolResultBlockParam;
 
@@ -41,6 +52,8 @@ export interface ChatRequest {
   /** Messages API の形のまま持つ。裏側の形への変換は、それぞれの裏側が行う */
   readonly thinking?: BetaThinkingConfigParam;
   readonly effort?: Effort;
+  /** クライアントのツール。空なら、モデルはツールを呼べない */
+  readonly tools: readonly ClientTool[];
   /** Web 検索を有効にするか（キーの許可と `tools` の有無から、HTTP の窓口が決める） */
   readonly webSearch: boolean;
 }
