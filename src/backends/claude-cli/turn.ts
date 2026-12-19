@@ -14,6 +14,7 @@ import { BackendError } from '../../core/errors.ts';
 import type { Logger } from '../../core/log.ts';
 import type { ChatRequest, StreamEvent, ToolResult, Turn } from '../../core/types.ts';
 import { buildOptions } from './options.ts';
+import { SearchMerger } from './search-merge.ts';
 import { normalizeHistory, transcriptStore, type TranscriptStore } from './transcript.ts';
 import type { TranscriptCache } from './transcript-cache.ts';
 import type { Upstream } from './upstream.ts';
@@ -36,7 +37,7 @@ export function startClaudeCliTurn(request: ChatRequest, ctx: TurnContext): Turn
   else options.sessionId = history.sessionId;
   const q = query({ prompt: once(input), options });
   return {
-    events: run(q, ctx, abortController.signal, history),
+    events: run(q, ctx, abortController.signal, history, new SearchMerger(request.webSearch)),
     submitToolResult(_result: ToolResult): void {
       throw new BackendError('internal', 'tool results are not supported until stage 2');
     },
@@ -82,7 +83,13 @@ async function* once<T>(value: T): AsyncIterable<T> {
   yield value;
 }
 
-async function* run(q: Query, ctx: TurnContext, signal: AbortSignal, history: PreparedTurnHistory): AsyncGenerator<StreamEvent> {
+async function* run(
+  q: Query,
+  ctx: TurnContext,
+  signal: AbortSignal,
+  history: PreparedTurnHistory,
+  merger: SearchMerger,
+): AsyncGenerator<StreamEvent> {
   let sessionId: string | undefined;
   let sawStop = false;
   let result: SDKResultMessage | undefined;
@@ -94,8 +101,11 @@ async function* run(q: Query, ctx: TurnContext, signal: AbortSignal, history: Pr
         } else if (m.type === 'stream_event') {
           // サブエージェントのイベントは流さない（段階1では起きない想定）
           if (m.parent_tool_use_id !== null) continue;
-          if (m.event.type === 'message_stop') sawStop = true;
-          yield m.event;
+          // まとめた後のイベントで、message_stop が届いたかを判断する（検索の途中の message_stop は流さないため）
+          for (const event of merger.push(m.event)) {
+            if (event.type === 'message_stop') sawStop = true;
+            yield event;
+          }
         } else if (m.type === 'result') {
           result = m;
         }

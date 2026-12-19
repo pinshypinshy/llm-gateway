@@ -5,9 +5,16 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { MOCK_API_KEY } from '../../src/backends/claude-cli/upstream.ts';
 
-/** 1回の応答の台本。いまはテキストのブロックだけ */
-export interface ScriptedReply {
-  readonly text: string;
+/** 応答の1つのブロック */
+export type ScriptedBlock =
+  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'tool_use'; readonly id: string; readonly name: string; readonly input: unknown };
+
+/** 1回の応答の台本。`text` だけなら、テキストのブロック1つの応答になる */
+export type ScriptedReply = { readonly text: string } | { readonly blocks: readonly ScriptedBlock[] };
+
+function blocksOf(reply: ScriptedReply): readonly ScriptedBlock[] {
+  return 'blocks' in reply ? reply.blocks : [{ type: 'text', text: reply.text }];
 }
 
 /** 受け取ったリクエストの記録。認証のヘッダーの値は残さない */
@@ -67,12 +74,14 @@ export async function startMockAnthropic(): Promise<MockAnthropic> {
     }
 
     const id = `msg_mock_${requests.length}`;
+    const blocks = blocksOf(reply);
+    const stopReason = blocks.some((b) => b.type === 'tool_use') ? 'tool_use' : 'end_turn';
     if (body.stream !== true) {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({
         id, type: 'message', role: 'assistant', model: MOCK_MODEL,
-        content: [{ type: 'text', text: reply.text }],
-        stop_reason: 'end_turn', stop_sequence: null,
+        content: blocks,
+        stop_reason: stopReason, stop_sequence: null,
         usage: { input_tokens: 10, output_tokens: 5 },
       }));
       return;
@@ -89,12 +98,19 @@ export async function startMockAnthropic(): Promise<MockAnthropic> {
         usage: { input_tokens: 10, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
       },
     });
-    send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
-    for (const chunk of splitInTwo(reply.text)) {
-      send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: chunk } });
-    }
-    send('content_block_stop', { index: 0 });
-    send('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } });
+    blocks.forEach((block, index) => {
+      if (block.type === 'text') {
+        send('content_block_start', { index, content_block: { type: 'text', text: '' } });
+        for (const chunk of splitInTwo(block.text)) {
+          send('content_block_delta', { index, delta: { type: 'text_delta', text: chunk } });
+        }
+      } else {
+        send('content_block_start', { index, content_block: { type: 'tool_use', id: block.id, name: block.name, input: {} } });
+        send('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } });
+      }
+      send('content_block_stop', { index });
+    });
+    send('message_delta', { delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: 5 } });
     send('message_stop', {});
     res.end();
   }
