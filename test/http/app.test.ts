@@ -119,6 +119,8 @@ describe('検証', () => {
     ['ツール名に使えない文字', body({ tools: [{ ...exampleTool, name: 'a.b' }] }), 400],
     ['tool_choice の強制', body({ tool_choice: { type: 'any' } }), 400],
     ['ツールがあるときの tool_choice none', body({ tools: [exampleTool], tool_choice: { type: 'none' } }), 400],
+    ['古いツールの結果を消す context_management', body({ context_management: { edits: [{ type: 'clear_tool_uses_20250919' }] } }), 400],
+    ['思考ブロックを減らす context_management', body({ context_management: { edits: [{ type: 'clear_thinking_20251015', keep: { type: 'thinking_turns', value: 1 } }] } }), 400],
     ['並列の呼び出しの禁止', body({ tools: [exampleTool], tool_choice: { type: 'auto', disable_parallel_tool_use: true } }), 400],
     ['出力形式の指定', body({ output_config: { format: { type: 'json_schema' } } }), 400],
     ['JSON でない本文', '{', 400],
@@ -157,6 +159,12 @@ describe('検証', () => {
       backend.requests.map((r) => [r.keyName, r.request.webSearch]),
       [['search', true], ['plain', false], ['search', false]],
     );
+  });
+
+  test('思考ブロックをすべて残す context_management は、意味が変わらないので受け付ける', async () => {
+    backend.enqueue(...textReply('ok'));
+    const res = await post('/v1/messages', body({ context_management: { edits: [{ type: 'clear_thinking_20251015', keep: 'all' }] } }));
+    assert.equal(res.status, 200);
   });
 
   test('ツールの名前・説明・入力スキーマを、裏側に渡す', async () => {

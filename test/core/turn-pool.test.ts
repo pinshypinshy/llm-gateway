@@ -80,39 +80,47 @@ test('ツールを呼ぶ応答で待機に入り、続きのリクエストで�
   assert.equal(backend.requests.length, 1);
 });
 
-test('キー・設定・履歴・結果のどれかが違えば、続きとして扱わない', async () => {
-  const { backend, pool, start } = setup();
-  backend.enqueue(...toolUseReply([{ id: 'toolu_example_1', name: 'Read' }]));
-  await read(await start(request([question])));
+test('キー・設定・履歴・結果のどれかが違えば、続きとして扱わない。同じ ID を待つターンは、もう使えないので閉じる', async () => {
   const key = testOwner().keyName;
-
   const otherResult: BetaMessageParam = { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_other', content: 'x' }] };
   const withText: BetaMessageParam = {
     role: 'user',
     content: [{ type: 'tool_result', tool_use_id: 'toolu_example_1', content: '中身' }, { type: 'text', text: '追記' }],
   };
-  const cases: [string, ChatRequest, string][] = [
-    ['別のキー', request([question, answer, result]), 'someone-else'],
-    ['別の system', request([question, answer, result], { system: [{ type: 'text', text: 'other' }] }), key],
-    ['別のツール', request([question, answer, result], { tools: [] }), key],
-    ['前の履歴が違う', request([{ role: 'user', content: '別の質問' }, answer, result]), key],
-    ['間に別のメッセージがある', request([question, { role: 'assistant', content: 'x' }, { role: 'user', content: 'y' }, answer, result]), key],
-    ['待っていない ID の結果', request([question, answer, otherResult]), key],
-    ['結果のほかにテキストがある', request([question, answer, withText]), key],
-    ['結果がない', request([question, answer, { role: 'user', content: '続けて' }]), key],
+  const trailingSystem: BetaMessageParam = { role: 'system', content: '<total_tokens>100 tokens left</total_tokens>' };
+  // [名前, リクエスト, キー, 待機中のターンを閉じるか]
+  const cases: [string, ChatRequest, string, boolean][] = [
+    ['別のキー', request([question, answer, result]), 'someone-else', false],
+    ['待っていない ID の結果', request([question, answer, otherResult]), key, false],
+    ['結果がない', request([question, answer, { role: 'user', content: '続けて' }]), key, false],
+    ['別の system', request([question, answer, result], { system: [{ type: 'text', text: 'other' }] }), key, true],
+    ['別のツール', request([question, answer, result], { tools: [] }), key, true],
+    ['前の履歴が違う', request([{ role: 'user', content: '別の質問' }, answer, result]), key, true],
+    ['間に別のメッセージがある', request([question, { role: 'assistant', content: 'x' }, { role: 'user', content: 'y' }, answer, result]), key, true],
+    ['結果のほかにテキストがある', request([question, answer, withText]), key, true],
+    ['結果のあとに system のメッセージがある', request([question, answer, result, trailingSystem]), key, true],
   ];
-  for (const [name, req, keyName] of cases) {
+  for (const [name, req, keyName, closes] of cases) {
+    const { backend, closed, pool, start } = setup();
+    backend.enqueue(...toolUseReply([{ id: 'toolu_example_1', name: 'Read' }]));
+    await read(await start(request([question])));
     assert.equal(await pool.resume(req, keyName), undefined, name);
+    assert.equal(backend.resumed.length, 0, name);
+    assert.deepEqual([pool.waiting, closed], closes ? [0, ['unresumable']] : [1, []], name);
   }
-  assert.equal(pool.waiting, 1);
-  assert.equal(backend.resumed.length, 0);
+});
 
-  // cache_control の違いは、意味を変えないので続きとして扱う
+test('cache_control や、文字列とテキストのブロックの違いは、意味を変えないので続きとして扱う', async () => {
+  const { backend, pool, start } = setup();
+  const env: BetaMessageParam = { role: 'system', content: '# Environment\n例の環境' };
+  backend.enqueue(...toolUseReply([{ id: 'toolu_example_1', name: 'Read' }]));
+  await read(await start(request([question, env])));
   const cached: BetaMessageParam = {
     role: 'user',
     content: [{ type: 'tool_result', tool_use_id: 'toolu_example_1', content: '中身', cache_control: { type: 'ephemeral' } }],
   };
-  assert.ok((await pool.resume(request([question, answer, cached]), key)) !== undefined);
+  const envAsBlocks: BetaMessageParam = { role: 'system', content: [{ type: 'text', text: '# Environment\n例の環境' }] };
+  assert.ok((await pool.resume(request([question, envAsBlocks, answer, cached]), testOwner().keyName)) !== undefined);
 });
 
 test('裏側が結果を渡せない形なら、待機中のターンを閉じて undefined を返す', async () => {

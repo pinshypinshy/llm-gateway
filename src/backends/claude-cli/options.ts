@@ -28,7 +28,7 @@ export function buildOptions(request: ChatRequest, ctx: LaunchContext): Options 
   const allowedTools = ctx.window === undefined ? tools : [...tools, WINDOW_TOOLS_ALLOWED];
   const options: Options = {
     model: request.model,
-    systemPrompt: buildSystemPrompt(request.system),
+    systemPrompt: buildSystemPrompt(request.system, ctx.cwd),
     tools,
     allowedTools,
     strictMcpConfig: true,

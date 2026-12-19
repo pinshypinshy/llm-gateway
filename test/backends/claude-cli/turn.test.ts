@@ -5,7 +5,7 @@ import { listSessions } from '@anthropic-ai/claude-agent-sdk';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { ClaudeCliBackend } from '../../../src/backends/claude-cli/backend.ts';
-import { SERVER_NOTES } from '../../../src/backends/claude-cli/system-prompt.ts';
+import { environmentNote, SERVER_NOTES } from '../../../src/backends/claude-cli/system-prompt.ts';
 import type { LogEntry } from '../../../src/core/log.ts';
 import type { ChatRequest, StreamEvent } from '../../../src/core/types.ts';
 import { createCliWorkdir, type CliWorkdir } from '../../helpers/cli-workdir.ts';
@@ -71,7 +71,7 @@ test('履歴のない1問の答えが、ストリームのイベントとして�
   // system に、5章の2つの文が足されている
   const system = JSON.stringify(sent.system);
   assert.ok(system.includes('あなたは例のアシスタントです。'));
-  for (const note of SERVER_NOTES) assert.ok(system.includes(JSON.stringify(note).slice(1, -1)), note);
+  for (const note of [environmentNote(workdir.cwd), ...SERVER_NOTES]) assert.ok(system.includes(JSON.stringify(note).slice(1, -1)), note);
 
   // ターンが終わったら、このターンの記録が消えている
   assert.equal(sessionsAtStop, 1);

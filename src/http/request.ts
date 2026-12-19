@@ -56,8 +56,24 @@ const MessagesBody = z.looseObject({
 
 const KNOWN_FIELDS = new Set<string>([
   ...IGNORED_FIELDS,
-  'model', 'messages', 'system', 'stream', 'thinking', 'output_config', 'tools', 'tool_choice',
+  'model', 'messages', 'system', 'stream', 'thinking', 'output_config', 'tools', 'tool_choice', 'context_management',
 ]);
+
+/**
+ * `context_management` のうち、無視しても意味が変わらない形：思考ブロックをすべて残す指定だけ。
+ * クライアントの Claude Code が毎回付けてくる（設計書12章）。それ以外の編集（古いツールの結果を消すなど）は拒否する
+ */
+function isNoopContextManagement(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  const { edits, ...rest } = value as { edits?: unknown };
+  if (Object.keys(rest).length > 0 || !Array.isArray(edits)) return false;
+  return edits.every((e: unknown) => {
+    if (typeof e !== 'object' || e === null) return false;
+    const { type, keep, ...others } = e as { type?: unknown; keep?: unknown };
+    const keepAll = keep === 'all' || (typeof keep === 'object' && keep !== null && (keep as { type?: unknown }).type === 'all' && Object.keys(keep).length === 1);
+    return type === 'clear_thinking_20251015' && keepAll && Object.keys(others).length === 0;
+  });
+}
 
 export interface ParsedMessagesRequest {
   /** クライアントが指定したモデル名（設定の対応表で引く前のもの） */
@@ -79,6 +95,10 @@ export function parseMessagesRequest(raw: unknown): ParsedMessagesRequest {
     throw invalid(`Invalid request: ${issue?.path.join('.') ?? ''} ${issue?.message ?? ''}`.trim());
   }
   const body = parsed.data;
+  if ('context_management' in raw && (raw as { context_management?: unknown }).context_management != null
+    && !isNoopContextManagement((raw as { context_management?: unknown }).context_management)) {
+    throw invalid('context_management is not supported, except keeping all thinking blocks.');
+  }
 
   const tools = parseTools(body.tools ?? []);
   const hasTools = tools.length > 0;

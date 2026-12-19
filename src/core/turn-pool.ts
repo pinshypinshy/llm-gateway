@@ -95,21 +95,33 @@ export class TurnPool {
    * 続きでも、裏側が結果を渡せない形なら、そのターンを閉じて undefined を返す（呼び出し元は新しく始める）。
    */
   async resume(request: ChatRequest, keyName: string): Promise<ActiveTurn | undefined> {
+    if (this.#waiting.length === 0) return undefined;
     const results = trailingToolResults(request);
-    if (results === undefined || this.#waiting.length === 0) return undefined;
-    const ids = new Set(results.map((r) => r.tool_use_id));
-    const config = configKey(request);
-    const messages = request.messages.map(messageKey);
-    const entry = this.#waiting.find((e) => isContinuation(e, keyName, config, messages, ids));
-    if (entry === undefined) return undefined;
+    const entry = results === undefined ? undefined : this.#findContinuation(request, keyName, results);
+    if (entry === undefined || results === undefined) {
+      // 待っている ID の結果が届いたのに続きとして扱えないなら、そのターンが続きに使われることはもうない。
+      // 枠とメモリを空けるため閉じる（ID は会話ごとに固有なので、同じキーの、同じ ID を待つターンだけを閉じる）
+      const ids = toolResultIdsAfterLastAnswer(request);
+      for (const e of this.#waiting.filter((w) => w.keyName === keyName && [...ids].some((id) => w.waitingFor?.has(id) === true))) {
+        await this.#close(e, 'unresumable');
+      }
+      return undefined;
+    }
 
     this.#unpark(entry);
     if (!entry.turn.resume(results)) {
       await this.#close(entry, 'unresumable');
       return undefined;
     }
-    entry.messages = messages;
+    entry.messages = request.messages.map(messageKey);
     return new ActiveTurn(entry, this);
+  }
+
+  #findContinuation(request: ChatRequest, keyName: string, results: readonly ToolResult[]): Entry | undefined {
+    const ids = new Set(results.map((r) => r.tool_use_id));
+    const config = configKey(request);
+    const messages = request.messages.map(messageKey);
+    return this.#waiting.find((e) => isContinuation(e, keyName, config, messages, ids));
   }
 
   /** @internal ActiveTurn から呼ぶ。ツールの結果を待つ間、預かる */
@@ -221,6 +233,18 @@ function trailingToolResults(request: ChatRequest): ToolResult[] | undefined {
   return results;
 }
 
+/** 最後の assistant のメッセージより後にある、ツールの結果の ID */
+function toolResultIdsAfterLastAnswer(request: ChatRequest): Set<string> {
+  const ids = new Set<string>();
+  for (let i = request.messages.length - 1; i >= 0; i--) {
+    const m = request.messages[i];
+    if (m === undefined || m.role === 'assistant') break;
+    if (typeof m.content === 'string' || m.content === undefined) continue;
+    for (const b of m.content) if (b.type === 'tool_result') ids.add(b.tool_use_id);
+  }
+  return ids;
+}
+
 /**
  * 待機中のターンの続きか。
  * キーと設定が同じで、前のリクエストのメッセージ、そのターンの答え、待っているツールすべての結果、の順に並んでいること
@@ -246,16 +270,28 @@ function configKey(request: ChatRequest): string {
 }
 
 function messageKey(message: ChatRequest['messages'][number]): string {
-  return JSON.stringify([message.role, canonical(message.content)]);
+  return JSON.stringify([message.role, canonical(textBlocks(message.content))]);
 }
 
-/** 比べるための形。cache_control と値のない項目は、意味を変えないので除き、キーの順をそろえる */
+/** 文字列の中身を、テキストのブロック1つの配列にそろえる（同じメッセージを、どちらの形でも送ってくるため） */
+function textBlocks(content: unknown): unknown {
+  return typeof content === 'string' ? [{ type: 'text', text: content }] : content;
+}
+
+/**
+ * 比べるための形。cache_control と値のない項目は、意味を変えないので除き、キーの順をそろえる。
+ * ツールの結果は、中身の文字列をテキストのブロックにそろえ、is_error: false を除く
+ */
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
   if (typeof value !== 'object' || value === null) return value;
+  const record = value as Record<string, unknown>;
+  const isToolResult = record['type'] === 'tool_result';
   const out: Record<string, unknown> = {};
-  for (const key of Object.keys(value).sort()) {
-    const v = (value as Record<string, unknown>)[key];
+  for (const key of Object.keys(record).sort()) {
+    let v = record[key];
+    if (isToolResult && key === 'content') v = textBlocks(v);
+    if (isToolResult && key === 'is_error' && v === false) continue;
     if (key === 'cache_control' || v === null || v === undefined) continue;
     out[key] = canonical(v);
   }
