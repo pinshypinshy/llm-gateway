@@ -2,6 +2,7 @@
 
 import {
   deleteSession,
+  listSessions,
   query,
   type Query,
   type SDKResultMessage,
@@ -127,13 +128,19 @@ async function* run(
   ctx.cache.remember(history.loaded, history.store.appended);
 }
 
-/** CLI が書いた、このターンの記録だけを消す（設計書10章） */
+/**
+ * CLI が書いた、このターンの記録だけを消す（設計書10章）。
+ * 履歴を sessionStore から読み込ませたターンでは、作業フォルダに記録ができない（設計書12章）。
+ * そのため削除に失敗したら、記録が本当に残っているかを確かめ、残っているときだけ警告を残す。
+ */
 async function removeTranscript(sessionId: string, ctx: TurnContext): Promise<void> {
   try {
     await deleteSession(sessionId, { dir: ctx.cwd });
   } catch {
-    // CLI が記録を書く前に失敗した場合も、ここに来る（消すものがない）
-    ctx.logger?.({ event: 'warning', code: 'transcript_delete_failed' });
+    const remaining = await listSessions({ dir: ctx.cwd }).catch(() => undefined);
+    if (remaining === undefined || remaining.some((s) => s.sessionId === sessionId)) {
+      ctx.logger?.({ event: 'warning', code: 'transcript_delete_failed' });
+    }
   }
 }
 

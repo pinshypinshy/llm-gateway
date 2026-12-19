@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { ClaudeCliBackend } from '../../../src/backends/claude-cli/backend.ts';
 import { SERVER_NOTES } from '../../../src/backends/claude-cli/system-prompt.ts';
+import type { LogEntry } from '../../../src/core/log.ts';
 import type { ChatRequest, StreamEvent } from '../../../src/core/types.ts';
 import { createCliWorkdir, type CliWorkdir } from '../../helpers/cli-workdir.ts';
 import { testOwner } from '../../helpers/owner.ts';
@@ -14,12 +15,17 @@ import { MOCK_MODEL, startMockAnthropic, type MockAnthropic } from '../../mock-a
 let mock: MockAnthropic;
 let workdir: CliWorkdir;
 let backend: ClaudeCliBackend;
+const logs: LogEntry[] = [];
 const caller = testOwner();
 
 before(async () => {
   mock = await startMockAnthropic();
   workdir = await createCliWorkdir();
-  backend = new ClaudeCliBackend({ upstream: { kind: 'mock', baseUrl: mock.baseUrl }, cwd: workdir.cwd });
+  backend = new ClaudeCliBackend({
+    upstream: { kind: 'mock', baseUrl: mock.baseUrl },
+    cwd: workdir.cwd,
+    logger: (e) => logs.push(e),
+  });
 });
 
 after(async () => {
@@ -223,4 +229,9 @@ test('巻き戻しや要約で控えと一致しなくなった履歴に、古�
     assert.ok(!summarized.includes(old), old);
   }
   assert.deepEqual(await listSessions({ dir: workdir.cwd }), []);
+});
+
+test('記録が残っていないのに、削除の失敗の警告を出さない', () => {
+  // 履歴を読み込ませたターンでは作業フォルダに記録ができず、deleteSession は「見つからない」になる
+  assert.deepEqual(logs.filter((l) => l.event === 'warning'), []);
 });
