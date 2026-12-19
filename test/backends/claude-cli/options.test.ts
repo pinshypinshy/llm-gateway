@@ -49,3 +49,10 @@ test('クライアントのツールは、窓口ツールの MCP サーバーと
   assert.deepEqual(Object.keys(opts.mcpServers ?? {}), ['client']);
   assert.equal(opts.strictMcpConfig, true);
 });
+
+test('窓口ツールの名前が128文字を超えるツールは拒否する（CLI が何も言わずに外すため）', async () => {
+  const { checkToolNames } = await import('../../../src/backends/claude-cli/window-tools.ts');
+  const invalid = (e: unknown) => e instanceof BackendError && e.kind === 'invalid_request';
+  assert.doesNotThrow(() => checkToolNames([{ name: 'x'.repeat(115), inputSchema: { type: 'object' } }]));
+  assert.throws(() => checkToolNames([{ name: 'x'.repeat(116), inputSchema: { type: 'object' } }]), invalid);
+});

@@ -25,7 +25,7 @@ import {
 } from './transcript.ts';
 import type { TranscriptCache } from './transcript-cache.ts';
 import type { Upstream } from './upstream.ts';
-import { toCallToolResult, ToolNames, WindowCalls, windowServer } from './window-tools.ts';
+import { checkToolNames, toCallToolResult, ToolNames, WindowCalls, windowServer } from './window-tools.ts';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
 /**
@@ -96,6 +96,7 @@ function prepare(
   request: ChatRequest,
   ctx: TurnContext,
 ): { input: SDKUserMessage; history: PreparedTurnHistory; names: ToolNames } {
+  checkToolNames(request.tools);
   const normalized = normalizeHistory(request.messages);
   const names = new ToolNames([...request.tools.map((t) => t.name), ...toolUseNames(normalized)]);
   const messages = withModelToolNames(normalized, names);

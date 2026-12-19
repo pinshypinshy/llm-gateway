@@ -12,6 +12,7 @@ import {
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
 import type { BetaToolResultBlockParam } from '@anthropic-ai/sdk/resources/beta/messages/messages';
+import { BackendError } from '../../core/errors.ts';
 import type { ClientTool } from '../../core/types.ts';
 
 /** 窓口ツールの MCP サーバーの名前。モデルから見える名前は `mcp__client__<元の名前>` になる */
@@ -19,6 +20,24 @@ export const WINDOW_SERVER = 'client';
 const MODEL_PREFIX = `mcp__${WINDOW_SERVER}__`;
 /** SDK の allowedTools に渡す指定。窓口ツールだけを確認なしで呼ばせる */
 export const WINDOW_TOOLS_ALLOWED = `${MODEL_PREFIX}*`;
+
+/**
+ * モデルから見える名前の長さの上限。CLI は、これを超える名前の MCP のツールを、何も言わずに一覧から外す
+ * （設計書12章）。外されるとモデルから見えなくなるので、超えるツールを含むリクエストは拒否する
+ */
+const MAX_MODEL_TOOL_NAME_LENGTH = 128;
+
+/** クライアントのツール名の長さを確かめる */
+export function checkToolNames(tools: readonly ClientTool[]): void {
+  for (const t of tools) {
+    if ((MODEL_PREFIX + t.name).length > MAX_MODEL_TOOL_NAME_LENGTH) {
+      throw new BackendError(
+        'invalid_request',
+        `Tool name '${t.name.slice(0, 32)}…' is too long (at most ${MAX_MODEL_TOOL_NAME_LENGTH - MODEL_PREFIX.length} characters).`,
+      );
+    }
+  }
+}
 
 /** 大きな結果をサーバー側のファイルに逃がさせないための上限（設計書5章。付けないと冒頭しか届かない） */
 export const MAX_RESULT_SIZE_CHARS = 500_000;
