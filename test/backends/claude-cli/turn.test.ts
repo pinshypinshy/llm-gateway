@@ -161,3 +161,66 @@ test('履歴を巻き戻したリクエストに、取り消した内容が混�
   assert.ok(!all.includes('取り消される答え'));
   assert.ok(!all.includes('取り消される質問'));
 });
+
+/** API に送った messages から、比べやすい形を作る（cache_control と、CLI が足す末尾の環境情報は除く） */
+function sentMessages(index: number): string[] {
+  const body = mock.messageRequests.at(index)?.body as { messages: { role: string; content: unknown }[] };
+  const strip = (v: unknown): unknown =>
+    Array.isArray(v) ? v.map(strip)
+      : typeof v === 'object' && v !== null
+        ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'cache_control').map(([k, x]) => [k, strip(x)]))
+        : v;
+  return body.messages.map((m) => JSON.stringify([m.role, strip(typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : m.content)]));
+}
+
+// 設計書6章の控え：前回 API に送った内容が、次のリクエストの頭にそのまま入っていれば、
+// プロンプトキャッシュが履歴の部分に効く
+test('控えを使うと、前回 API に送った内容が、次のリクエストの頭にそのまま入る', { timeout: 60_000 }, async () => {
+  mock.enqueue({ text: '控えの答え1' }, { text: '控えの答え2' });
+  await runTurn([{ role: 'user', content: '控えの質問1' }]);
+  const first = sentMessages(-1);
+  await runTurn([
+    { role: 'user', content: '控えの質問1' },
+    { role: 'assistant', content: '控えの答え1' },
+    { role: 'user', content: '控えの質問2' },
+  ]);
+  const second = sentMessages(-1);
+  assert.deepEqual(second.slice(0, first.length), first);
+  assert.ok(second[first.length]?.includes('控えの答え1'));
+});
+
+// 設計書11章のテスト8
+test('巻き戻しや要約で控えと一致しなくなった履歴に、古い内容が混ざらない', { timeout: 60_000 }, async () => {
+  mock.enqueue({ text: '巻き戻しの答え1' }, { text: '取り消される答え2' }, { text: '書き直した後の答え' }, { text: '要約の後の答え' });
+  await runTurn([{ role: 'user', content: '巻き戻しの質問1' }]);
+  const first = sentMessages(-1);
+  await runTurn([
+    { role: 'user', content: '巻き戻しの質問1' },
+    { role: 'assistant', content: '巻き戻しの答え1' },
+    { role: 'user', content: '取り消される質問2' },
+  ]);
+
+  // 2つ目の質問を書き直す
+  await runTurn([
+    { role: 'user', content: '巻き戻しの質問1' },
+    { role: 'assistant', content: '巻き戻しの答え1' },
+    { role: 'user', content: '書き直した質問2' },
+  ]);
+  const rewound = JSON.stringify(mock.messageRequests.at(-1)?.body);
+  assert.ok(!rewound.includes('取り消される質問2') && !rewound.includes('取り消される答え2'));
+  assert.ok(rewound.includes('書き直した質問2'));
+  // 一致した部分は控えを使うので、1回目に送った内容が頭に入っている
+  assert.deepEqual(sentMessages(-1).slice(0, first.length), first);
+
+  // 要約されて、最初から違う履歴になった
+  await runTurn([
+    { role: 'user', content: '要約：これまでの会話の要約' },
+    { role: 'assistant', content: '了解しました' },
+    { role: 'user', content: '要約の後の質問' },
+  ]);
+  const summarized = JSON.stringify(mock.messageRequests.at(-1)?.body);
+  for (const old of ['巻き戻しの質問1', '巻き戻しの答え1', '書き直した質問2', '書き直した後の答え']) {
+    assert.ok(!summarized.includes(old), old);
+  }
+  assert.deepEqual(await listSessions({ dir: workdir.cwd }), []);
+});

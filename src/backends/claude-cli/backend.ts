@@ -4,6 +4,7 @@
 import type { Owner } from '../../auth/owner.ts';
 import type { Logger } from '../../core/log.ts';
 import type { Backend, ChatRequest, Turn } from '../../core/types.ts';
+import { TranscriptCache } from './transcript-cache.ts';
 import { startClaudeCliTurn } from './turn.ts';
 import type { Upstream } from './upstream.ts';
 
@@ -16,12 +17,15 @@ export interface ClaudeCliBackendOptions {
 
 export class ClaudeCliBackend implements Backend<Owner> {
   readonly #options: ClaudeCliBackendOptions;
+  /** 6章の控え。テストで中身を確かめられるように公開する */
+  readonly cache: TranscriptCache;
 
-  constructor(options: ClaudeCliBackendOptions) {
+  constructor(options: ClaudeCliBackendOptions & { readonly cache?: TranscriptCache }) {
     this.#options = options;
+    this.cache = options.cache ?? new TranscriptCache();
   }
 
   async startTurn(request: ChatRequest, _caller: Owner): Promise<Turn> {
-    return startClaudeCliTurn(request, this.#options);
+    return startClaudeCliTurn(request, { ...this.#options, cache: this.cache });
   }
 }

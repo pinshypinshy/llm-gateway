@@ -6,6 +6,7 @@ import {
   type Query,
   type SDKResultMessage,
   type SDKUserMessage,
+  type SessionStoreEntry,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { MessageParam } from '@anthropic-ai/sdk/resources';
 import { randomUUID } from 'node:crypto';
@@ -13,26 +14,29 @@ import { BackendError } from '../../core/errors.ts';
 import type { Logger } from '../../core/log.ts';
 import type { ChatRequest, StreamEvent, ToolResult, Turn } from '../../core/types.ts';
 import { buildOptions } from './options.ts';
-import { buildTranscript, normalizeHistory, transcriptStore } from './transcript.ts';
+import { normalizeHistory, transcriptStore, type TranscriptStore } from './transcript.ts';
+import type { TranscriptCache } from './transcript-cache.ts';
 import type { Upstream } from './upstream.ts';
 
 export interface TurnContext {
   readonly upstream: Upstream;
   readonly cwd: string;
   readonly logger?: Logger;
+  /** 6章の控え */
+  readonly cache: TranscriptCache;
 }
 
 export function startClaudeCliTurn(request: ChatRequest, ctx: TurnContext): Turn {
-  const { input, history } = prepare(request, ctx.cwd);
+  const { input, history } = prepare(request, ctx);
   const abortController = new AbortController();
   const options = buildOptions(request, { ...ctx, abortController });
-  if (history !== undefined) {
-    options.sessionStore = history.store;
-    options.resume = history.sessionId;
-  }
+  // CLI が書いた記録を控えにするため、履歴がなくても sessionStore を渡す
+  options.sessionStore = history.store;
+  if (history.loaded.length > 0) options.resume = history.sessionId;
+  else options.sessionId = history.sessionId;
   const q = query({ prompt: once(input), options });
   return {
-    events: run(q, ctx, abortController.signal),
+    events: run(q, ctx, abortController.signal, history),
     submitToolResult(_result: ToolResult): void {
       throw new BackendError('internal', 'tool results are not supported until stage 2');
     },
@@ -47,10 +51,14 @@ export function startClaudeCliTurn(request: ChatRequest, ctx: TurnContext): Turn
  * 最後のメッセージを CLI への入力にし、それより前を、読み込ませる履歴にする（設計書4章・6章）。
  * 履歴は毎回、クライアントが送ってきたものから作り直す。
  */
-function prepare(
-  request: ChatRequest,
-  cwd: string,
-): { input: SDKUserMessage; history?: { sessionId: string; store: ReturnType<typeof transcriptStore> } } {
+interface PreparedTurnHistory {
+  readonly sessionId: string;
+  /** CLI に読み込ませた記録 */
+  readonly loaded: readonly SessionStoreEntry[];
+  readonly store: TranscriptStore;
+}
+
+function prepare(request: ChatRequest, ctx: TurnContext): { input: SDKUserMessage; history: PreparedTurnHistory } {
   const messages = normalizeHistory(request.messages);
   const last = messages.at(-1);
   if (last === undefined || last.role !== 'user') {
@@ -64,18 +72,17 @@ function prepare(
     parent_tool_use_id: null,
   };
   const earlier = messages.slice(0, -1);
-  if (earlier.length === 0) return { input };
-
   const sessionId = randomUUID();
-  const entries = buildTranscript(earlier, { sessionId, cwd, model: request.model });
-  return { input, history: { sessionId, store: transcriptStore(sessionId, entries) } };
+  const loaded =
+    earlier.length === 0 ? [] : ctx.cache.prepare(earlier, { sessionId, cwd: ctx.cwd, model: request.model }).entries;
+  return { input, history: { sessionId, loaded, store: transcriptStore(sessionId, loaded) } };
 }
 
 async function* once<T>(value: T): AsyncIterable<T> {
   yield value;
 }
 
-async function* run(q: Query, ctx: TurnContext, signal: AbortSignal): AsyncGenerator<StreamEvent> {
+async function* run(q: Query, ctx: TurnContext, signal: AbortSignal, history: PreparedTurnHistory): AsyncGenerator<StreamEvent> {
   let sessionId: string | undefined;
   let sawStop = false;
   let result: SDKResultMessage | undefined;
@@ -106,6 +113,8 @@ async function* run(q: Query, ctx: TurnContext, signal: AbortSignal): AsyncGener
   if (result?.is_error) throw classifyError(result);
   // 成功かどうかは、終了コードや subtype ではなく、message_stop が届いたかで判断する（設計書10章）
   if (!sawStop) throw new BackendError('internal', 'message_stop was not received');
+  // 正常に終わったターンだけを控えにする
+  ctx.cache.remember(history.loaded, history.store.appended);
 }
 
 /** CLI が書いた、このターンの記録だけを消す（設計書10章） */

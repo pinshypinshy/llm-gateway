@@ -67,6 +67,8 @@ export interface TranscriptContext {
   readonly cwd: string;
   /** assistant のメッセージに書くモデル名 */
   readonly model: string;
+  /** 最初の記録のつなぎ先（控えの続きに足すとき）。省略すると先頭から始める */
+  readonly parentUuid?: string | null;
 }
 
 /** 6章の手順5：記録の形に組み立てる */
@@ -75,7 +77,7 @@ export function buildTranscript(
   ctx: TranscriptContext,
 ): SessionStoreEntry[] {
   const entries: SessionStoreEntry[] = [];
-  let parentUuid: string | null = null;
+  let parentUuid: string | null = ctx.parentUuid ?? null;
   // 時刻は、いまより前に1秒ずつ並べる
   let time = Date.now() - history.length * 1000;
   for (const m of history) {
