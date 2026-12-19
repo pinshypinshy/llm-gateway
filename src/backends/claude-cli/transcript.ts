@@ -6,6 +6,7 @@ import type { SessionKey, SessionStore, SessionStoreEntry } from '@anthropic-ai/
 import type {
   BetaContentBlockParam,
   BetaMessageParam,
+  BetaTextBlockParam,
 } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import { randomUUID } from 'node:crypto';
 import { BackendError } from '../../core/errors.ts';
@@ -23,23 +24,30 @@ const CLI_VERSION = '2.1.337';
  */
 const ALLOWED_BLOCKS = new Set(['text', 'image', 'document', 'thinking', 'redacted_thinking', 'tool_use', 'tool_result']);
 
-export interface NormalizedMessage {
-  readonly role: 'user' | 'assistant';
-  readonly content: BetaContentBlockParam[];
-}
+/**
+ * 会話の途中の system のメッセージを、記録に書くときの attachment の種類。
+ * CLI は、記録の attachment のうち `rendered` を持つものを、その文のまま、その位置に system のメッセージとして
+ * API に送る。CLI の知らない種類でもそうなることを確かめた（設計書6章・12章）
+ */
+export const CLIENT_SYSTEM_ATTACHMENT = 'llm_gateway_client_system';
+
+export type NormalizedMessage =
+  | { readonly role: 'user' | 'assistant'; readonly content: BetaContentBlockParam[] }
+  /** 会話の途中の system のメッセージ。中身は、テキストのブロック1つにまとめる */
+  | { readonly role: 'system'; readonly content: [BetaTextBlockParam] };
 
 /**
  * 6章の手順2〜4。
  * - `cache_control` を外す
- * - 途中の `role: "system"` のメッセージを、`user` のテキストにする
- * - 同じ役割が続いたら、1つのメッセージにまとめる
+ * - 途中の `role: "system"` のメッセージは、system のまま残す。中身はテキストだけにする
+ * - user と assistant は、同じ役割が続いたら、1つのメッセージにまとめる
+ * - 最初の assistant のメッセージより前は、1つの user のメッセージにまとめる（foldBeforeFirstAnswer）
  */
 export function normalizeHistory(messages: readonly BetaMessageParam[]): NormalizedMessage[] {
-  const out: { role: 'user' | 'assistant'; content: BetaContentBlockParam[] }[] = [];
+  const out: NormalizedMessage[] = [];
   for (const m of messages) {
-    const role = m.role === 'assistant' ? 'assistant' : 'user';
     if (m.role === 'system' && m.clear_at != null) {
-      // 一時的な指示を、残り続ける user のテキストに変えると意味が変わるので拒否する（設計書3章）
+      // 一時的な指示を、残り続けるメッセージにすると意味が変わるので拒否する（設計書3章）
       throw new BackendError('invalid_request', 'system message clear_at is not supported');
     }
     const content = m.content ?? [];
@@ -48,16 +56,41 @@ export function normalizeHistory(messages: readonly BetaMessageParam[]): Normali
         ? [{ type: 'text', text: content }]
         : content.map((b) => toBlock(b as BetaContentBlockParam));
     if (blocks.length === 0) continue;
+    if (m.role === 'system') {
+      const texts = blocks.map((b) => {
+        if (b.type !== 'text') throw new BackendError('invalid_request', `content block '${b.type}' is not supported in a system message`);
+        return b.text;
+      });
+      out.push({ role: 'system', content: [{ type: 'text', text: texts.join('\n\n') }] });
+      continue;
+    }
     for (const b of blocks) {
       if (!ALLOWED_BLOCKS.has(b.type)) {
         throw new BackendError('invalid_request', `content block '${b.type}' is not supported yet`);
       }
     }
+    const role = m.role === 'assistant' ? 'assistant' : 'user';
     const prev = out.at(-1);
     if (prev !== undefined && prev.role === role) prev.content.push(...blocks);
     else out.push({ role, content: blocks });
   }
-  return out;
+  return foldBeforeFirstAnswer(out);
+}
+
+/**
+ * 最初の assistant のメッセージより前を、1つの user のメッセージにまとめる（system のメッセージはテキストにする）。
+ *
+ * 最初の質問のリクエストでは、質問のあとの system のメッセージを置ける場所がない。記録が attachment だけだと、
+ * CLI は system のメッセージとして送らず、user の文にして応答を挟む（設計書12章）。そのため、最初の質問の
+ * まわりの system のメッセージは、質問と同じメッセージにテキストとして入れる。CLI が API に送る内容を
+ * 毎回同じにする（プロンプトキャッシュと控えを効かせる）ため、あとのリクエストでも同じようにまとめる。
+ */
+function foldBeforeFirstAnswer(messages: NormalizedMessage[]): NormalizedMessage[] {
+  const answer = messages.findIndex((m) => m.role === 'assistant');
+  const end = answer === -1 ? messages.length : answer;
+  // まとめるものがない（1つだけ）か、user のメッセージがない（system だけ）ならそのまま
+  if (end <= 1 || messages.slice(0, end).every((m) => m.role !== 'user')) return messages;
+  return [{ role: 'user', content: messages.slice(0, end).flatMap((m) => m.content) }, ...messages.slice(end)];
 }
 
 function toBlock(block: BetaContentBlockParam): BetaContentBlockParam {
@@ -71,15 +104,16 @@ function toBlock(block: BetaContentBlockParam): BetaContentBlockParam {
 
 /** 6章の手順1：履歴の tool_use の名前を、モデルから見える窓口ツールの名前にする */
 export function withModelToolNames(history: readonly NormalizedMessage[], names: ToolNames): NormalizedMessage[] {
-  return history.map((m) => ({
-    role: m.role,
-    content: m.content.map((b) => (b.type === 'tool_use' ? { ...b, name: names.toModel(b.name) } : b)),
-  }));
+  return history.map((m) =>
+    m.role === 'system'
+      ? m
+      : { role: m.role, content: m.content.map((b) => (b.type === 'tool_use' ? { ...b, name: names.toModel(b.name) } : b)) },
+  );
 }
 
 /** 履歴の tool_use の名前（窓口ツールの対応表を作るため） */
 export function toolUseNames(history: readonly NormalizedMessage[]): string[] {
-  return history.flatMap((m) => m.content.flatMap((b) => (b.type === 'tool_use' ? [b.name] : [])));
+  return history.flatMap((m) => (m.content as BetaContentBlockParam[]).flatMap((b) => (b.type === 'tool_use' ? [b.name] : [])));
 }
 
 export interface TranscriptContext {
@@ -113,7 +147,15 @@ export function buildTranscript(
       sessionId: ctx.sessionId,
       version: CLI_VERSION,
     };
-    if (m.role === 'user') {
+    if (m.role === 'system') {
+      entries.push({
+        ...common,
+        type: 'attachment',
+        attachment: { type: CLIENT_SYSTEM_ATTACHMENT },
+        rendered: [{ content: m.content[0].text }],
+        renderedRole: 'system',
+      });
+    } else if (m.role === 'user') {
       entries.push({ ...common, type: 'user', message: { role: 'user', content: m.content } });
     } else {
       entries.push({

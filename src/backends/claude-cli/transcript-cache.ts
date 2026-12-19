@@ -7,7 +7,7 @@
 // メモリだけに置き、ディスクには書かない。
 
 import type { SessionStoreEntry } from '@anthropic-ai/claude-agent-sdk';
-import { buildTranscript, type NormalizedMessage, type TranscriptContext } from './transcript.ts';
+import { buildTranscript, CLIENT_SYSTEM_ATTACHMENT, type NormalizedMessage, type TranscriptContext } from './transcript.ts';
 
 /** CLI が API に頼むキャッシュの保持時間が1時間なので、それより長く取っておいても使い回せない */
 const DEFAULT_TTL_MS = 60 * 60 * 1000;
@@ -76,11 +76,16 @@ export class TranscriptCache {
   /**
    * ターンが正常に終わったら、読み込ませた記録と、CLI が書き足した記録を控えにする。
    * 前の控えを全部含むものなら、前の控えは要らなくなるので消す。
+   *
+   * `afterInput` は、読み込ませた記録の末尾のうち、入力より後ろにある system のメッセージの数。
+   * CLI は、記録の末尾の attachment を、入力のあとに置いて API に送る（設計書6章）。控えでは、実際の順に並べ直す。
    */
-  remember(loaded: readonly SessionStoreEntry[], appended: readonly SessionStoreEntry[]): void {
+  remember(loaded: readonly SessionStoreEntry[], appended: readonly SessionStoreEntry[], afterInput = 0): void {
     this.#expire();
     const seen = new Set(loaded.map((e) => e.uuid).filter((u) => u !== undefined));
-    const entries = [...loaded, ...appended.filter((e) => e.uuid === undefined || !seen.has(e.uuid))];
+    const added = appended.filter((e) => e.uuid === undefined || !seen.has(e.uuid));
+    const entries = afterInput === 0 ? [...loaded, ...added] : moveAfterInput(loaded, added, afterInput);
+    if (entries === undefined) return;
     const { conversation, ends } = extractConversation(entries);
     if (conversation.length === 0) return;
 
@@ -93,6 +98,31 @@ export class TranscriptCache {
     const now = this.#now();
     this.#copies = this.#copies.filter((c) => c.expiresAt > now);
   }
+}
+
+/**
+ * 読み込ませた記録の末尾の `count` 個を、CLI が書いた入力の記録のすぐ後ろに移し、つなぎ（parentUuid）を直す。
+ * 入力の記録が見つからなければ undefined（控えにしない）
+ */
+function moveAfterInput(
+  loaded: readonly SessionStoreEntry[],
+  added: readonly SessionStoreEntry[],
+  count: number,
+): SessionStoreEntry[] | undefined {
+  const moved = loaded.slice(-count);
+  const base = loaded.slice(0, -count);
+  const at = added.findIndex((e) => e.type === 'user' && e['isMeta'] !== true);
+  const input = added[at];
+  const first = moved[0];
+  if (input === undefined || first === undefined || input.uuid === undefined) return undefined;
+  const relinked: SessionStoreEntry[] = [{ ...input, parentUuid: first['parentUuid'] ?? null }];
+  let parent = input.uuid;
+  for (const e of moved) {
+    relinked.push({ ...e, parentUuid: parent });
+    parent = e.uuid ?? parent;
+  }
+  const rest = added.slice(at + 1).map((e) => (e['parentUuid'] === input.uuid ? { ...e, parentUuid: parent } : e));
+  return [...base, ...added.slice(0, at), ...relinked, ...rest];
 }
 
 function withSession(entry: SessionStoreEntry, sessionId: string): SessionStoreEntry {
@@ -114,7 +144,18 @@ export function extractConversation(entries: readonly SessionStoreEntry[]): { co
   const messages: NormalizedMessage[] = [];
   const ends: number[] = [];
   entries.forEach((e, index) => {
-    if ((e.type !== 'user' && e.type !== 'assistant') || e['isSidechain'] === true || e['isMeta'] === true) return;
+    if (e['isSidechain'] === true) return;
+    // クライアントの system のメッセージ（自分で書いた attachment）は、会話のメッセージとして扱う
+    const attachment = e['attachment'] as { type?: unknown } | undefined;
+    if (e.type === 'attachment' && attachment?.type === CLIENT_SYSTEM_ATTACHMENT) {
+      const rendered = e['rendered'] as { content?: unknown }[] | undefined;
+      const text = rendered?.[0]?.content;
+      if (typeof text !== 'string') return;
+      messages.push({ role: 'system', content: [{ type: 'text', text }] });
+      ends.push(index);
+      return;
+    }
+    if ((e.type !== 'user' && e.type !== 'assistant') || e['isMeta'] === true) return;
     const message = e['message'] as { role?: string; content?: unknown } | undefined;
     if (message === undefined) return;
     const role = e.type;
@@ -123,6 +164,7 @@ export function extractConversation(entries: readonly SessionStoreEntry[]): { co
       : Array.isArray(message.content) ? message.content : []) as NormalizedMessage['content'];
     const prev = messages.at(-1);
     if (prev !== undefined && prev.role === role) {
+      // role が同じなので、system ではない
       (prev.content as unknown[]).push(...content);
       ends[ends.length - 1] = index;
     } else {

@@ -17,6 +17,7 @@ import type { ChatRequest, StreamEvent, ToolResult, Turn } from '../../core/type
 import { buildOptions } from './options.ts';
 import { SearchMerger } from './search-merge.ts';
 import {
+  type NormalizedMessage,
   normalizeHistory,
   toolUseNames,
   transcriptStore,
@@ -29,11 +30,12 @@ import { checkToolNames, toCallToolResult, ToolNames, WindowCalls, windowServer 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
 /**
- * ツールの結果で終わる履歴を続けるときの入力（設計書6章「待機中のプロセスを失った場合」）。
- * tool_result を入力にすると、CLI が「中断された」という内容に置き換えるので、結果までを履歴にして、これを入力する。
- * CLI は間に「No response requested.」という応答を挟むが、API に送る履歴の中だけで、クライアントには流れない
+ * ツールの結果で終わる履歴を続けるとき、CLI に渡す環境変数（設計書6章「ツールの結果で終わる履歴」）。
+ * 結果までを履歴にして、入力なしで CLI を起動すると、中断したターンの続きとして API に頼む。
+ * CLI は、結果のメッセージに「Continue from where you left off.」という1文を足す。
+ * この変数は SDK の型の説明に出てくるだけで、公式の文書では確かめていない（設計書12章）
  */
-export const CONTINUE_PROMPT = 'Continue based on the tool results above.';
+export const RESUME_INTERRUPTED_TURN_ENV = 'CLAUDE_CODE_RESUME_INTERRUPTED_TURN';
 
 export interface TurnContext {
   readonly upstream: Upstream;
@@ -45,6 +47,7 @@ export interface TurnContext {
 
 export function startClaudeCliTurn(request: ChatRequest, ctx: TurnContext): Turn {
   const { input, history, names } = prepare(request, ctx);
+  const source = input === undefined ? new HeldInput() : undefined;
   const abortController = new AbortController();
   // クライアントの都合で中断したかの印。SDK の abortController だけで止めると、close と同じく
   // 続きを API に頼むことがあるので、先に interrupt してから SDK の中断を使う
@@ -52,12 +55,13 @@ export function startClaudeCliTurn(request: ChatRequest, ctx: TurnContext): Turn
   const calls = new WindowCalls();
   const window = request.tools.length === 0 ? undefined : windowServer(request.tools, (call) => calls.call(call));
   const options = buildOptions(request, { ...ctx, abortController, ...(window === undefined ? {} : { window }) });
+  if (input === undefined) options.env = { ...options.env, [RESUME_INTERRUPTED_TURN_ENV]: '1' };
   // CLI が書いた記録を控えにするため、履歴がなくても sessionStore を渡す
   options.sessionStore = history.store;
   if (history.loaded.length > 0) options.resume = history.sessionId;
   else options.sessionId = history.sessionId;
-  const q = query({ prompt: once(input), options });
-  const cli = new CliHandle(q, calls);
+  const q = query({ prompt: source?.messages() ?? once(input as SDKUserMessage), options });
+  const cli = new CliHandle(q, calls, source);
   const events = run(cli, ctx, aborted.signal, history, new SearchMerger(request.webSearch), names);
   return {
     events,
@@ -81,48 +85,83 @@ export function startClaudeCliTurn(request: ChatRequest, ctx: TurnContext): Turn
   };
 }
 
-/**
- * 最後のメッセージを CLI への入力にし、それより前を、読み込ませる履歴にする（設計書4章・6章）。
- * 履歴は毎回、クライアントが送ってきたものから作り直す。
- */
 interface PreparedTurnHistory {
   readonly sessionId: string;
   /** CLI に読み込ませた記録 */
   readonly loaded: readonly SessionStoreEntry[];
   readonly store: TranscriptStore;
+  /** 読み込ませた記録の末尾のうち、入力より後ろにある system のメッセージの数（控えで並べ直すため） */
+  readonly afterInput: number;
 }
 
+/**
+ * 最後の user のメッセージを CLI への入力にし、それより前を、読み込ませる履歴にする（設計書4章・6章）。
+ * 履歴は毎回、クライアントが送ってきたものから作り直す。
+ *
+ * - 最後の user のメッセージのあとの system のメッセージは、履歴の末尾に置く。CLI は、記録の末尾の
+ *   attachment を入力のあとに置いて送るので、クライアントと同じ順になる
+ * - 最後の user のメッセージの直前の system のメッセージは、そのままでは入力のあとに回ってしまうので、
+ *   入力の頭にテキストとして入れる
+ * - 最後の user のメッセージがツールの結果を含むときは、入力を渡さず、全部を履歴にする（input が undefined）
+ */
 function prepare(
   request: ChatRequest,
   ctx: TurnContext,
-): { input: SDKUserMessage; history: PreparedTurnHistory; names: ToolNames } {
+): { input: SDKUserMessage | undefined; history: PreparedTurnHistory; names: ToolNames } {
   checkToolNames(request.tools);
   const normalized = normalizeHistory(request.messages);
   const names = new ToolNames([...request.tools.map((t) => t.name), ...toolUseNames(normalized)]);
   const messages = withModelToolNames(normalized, names);
-  const last = messages.at(-1);
+  const lastIndex = messages.findLastIndex((m) => m.role !== 'system');
+  const last = messages[lastIndex];
   if (last === undefined || last.role !== 'user') {
     throw new BackendError('invalid_request', 'the last message must be from the user');
   }
-  // ツールの結果を含むときは、結果までを履歴にし、継続の指示を入力する
-  const endsWithToolResult = last.content.some((b) => b.type === 'tool_result');
-  const content = endsWithToolResult ? [{ type: 'text' as const, text: CONTINUE_PROMPT }] : last.content;
-  const input: SDKUserMessage = {
-    type: 'user',
-    // SDK の型は Beta でない版だが、CLI は中身をそのまま API に送る。
-    // Beta 版にしかないブロックの扱いは、HTTP の窓口の検証で絞る
-    message: { role: 'user', content: content as MessageParam['content'] },
-    parent_tool_use_id: null,
-  };
-  const earlier = endsWithToolResult ? messages : messages.slice(0, -1);
+  const after = messages.slice(lastIndex + 1);
+
+  let input: SDKUserMessage | undefined;
+  let earlier: NormalizedMessage[];
+  let afterInput = 0;
+  if (last.content.some((b) => b.type === 'tool_result')) {
+    earlier = messages;
+  } else {
+    let start = lastIndex;
+    while (start > 0 && messages[start - 1]?.role === 'system') start--;
+    const before = messages.slice(start, lastIndex).flatMap((m) => m.content);
+    input = {
+      type: 'user',
+      // SDK の型は Beta でない版だが、CLI は中身をそのまま API に送る。
+      // Beta 版にしかないブロックの扱いは、HTTP の窓口の検証で絞る
+      message: { role: 'user', content: [...before, ...last.content] as MessageParam['content'] },
+      parent_tool_use_id: null,
+    };
+    earlier = [...messages.slice(0, start), ...after];
+    afterInput = after.length;
+  }
   const sessionId = randomUUID();
   const loaded =
     earlier.length === 0 ? [] : ctx.cache.prepare(earlier, { sessionId, cwd: ctx.cwd, model: request.model }).entries;
-  return { input, history: { sessionId, loaded, store: transcriptStore(sessionId, loaded) }, names };
+  return { input, history: { sessionId, loaded, store: transcriptStore(sessionId, loaded), afterInput }, names };
 }
 
 async function* once<T>(value: T): AsyncIterable<T> {
   yield value;
+}
+
+/**
+ * 入力を渡さずに CLI を動かすための入力。何も渡さず、ターンが終わるまで閉じない
+ * （閉じると、CLI が何もせずに終わってしまうおそれがあるため）
+ */
+class HeldInput {
+  readonly #done = Promise.withResolvers<void>();
+
+  async *messages(): AsyncIterable<SDKUserMessage> {
+    await this.#done.promise;
+  }
+
+  release(): void {
+    this.#done.resolve();
+  }
 }
 
 async function* run(
@@ -158,7 +197,9 @@ async function* run(
             yield toClientNames(event, names);
           }
         } else if (m.type === 'result') {
+          // 入力を閉じない場合（HeldInput）は、結果のあとも CLI が終わらないので、ここで抜ける
           result = m;
+          break;
         }
       }
     } catch (e) {
@@ -175,7 +216,7 @@ async function* run(
   // 成功かどうかは、終了コードや subtype ではなく、message_stop が届いたかで判断する（設計書10章）
   if (!sawStop) throw new BackendError('internal', 'message_stop was not received');
   // 正常に終わったターンだけを控えにする
-  ctx.cache.remember(history.loaded, history.store.appended);
+  ctx.cache.remember(history.loaded, history.store.appended, history.afterInput);
 }
 
 /** interrupt に応じなかったときに、待たずに閉じるまでの時間 */
@@ -192,13 +233,15 @@ const INTERRUPT_TIMEOUT_MS = 2_000;
 class CliHandle {
   readonly query: Query;
   readonly #calls: WindowCalls;
+  readonly #input: HeldInput | undefined;
   /** ツールを呼ぶ応答が終わり、窓口ツールが呼ばれるはずの間か */
   toolCallExpected = false;
   #closing: Promise<void> | undefined;
 
-  constructor(query: Query, calls: WindowCalls) {
+  constructor(query: Query, calls: WindowCalls, input: HeldInput | undefined) {
     this.query = query;
     this.#calls = calls;
+    this.#input = input;
   }
 
   shutdown(): Promise<void> {
@@ -213,6 +256,7 @@ class CliHandle {
     } finally {
       this.query.close();
       this.#calls.close();
+      this.#input?.release();
     }
   }
 }

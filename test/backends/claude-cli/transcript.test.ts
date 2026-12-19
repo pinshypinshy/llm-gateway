@@ -13,19 +13,35 @@ test('cache_control を外す', () => {
   assert.deepEqual(out, [{ role: 'user', content: [{ type: 'text', text: 'a' }] }]);
 });
 
-test('途中の system メッセージを user のテキストにし、同じ役割が続いたらまとめる', () => {
+test('途中の system メッセージは system のまま残し、user と assistant は同じ役割が続いたらまとめる', () => {
   const out = normalizeHistory([
     { role: 'user', content: 'q1' },
     { role: 'assistant', content: 'a1' },
     { role: 'assistant', content: [{ type: 'text', text: 'a1-cont' }] },
-    { role: 'system', content: 'note' },
+    { role: 'system', content: [{ type: 'text', text: 'note1' }, { type: 'text', text: 'note2', cache_control: { type: 'ephemeral' } }] },
     { role: 'user', content: 'q2' },
   ]);
   assert.deepEqual(out, [
     { role: 'user', content: [{ type: 'text', text: 'q1' }] },
     { role: 'assistant', content: [{ type: 'text', text: 'a1' }, { type: 'text', text: 'a1-cont' }] },
-    { role: 'user', content: [{ type: 'text', text: 'note' }, { type: 'text', text: 'q2' }] },
+    { role: 'system', content: [{ type: 'text', text: 'note1\n\nnote2' }] },
+    { role: 'user', content: [{ type: 'text', text: 'q2' }] },
   ]);
+  assert.throws(
+    () => normalizeHistory([{ role: 'system', content: [{ type: 'tool_removal', tool_name: 'Read' }] } as never]),
+    invalid,
+  );
+});
+
+test('system メッセージは、rendered を持つ attachment として記録に書く', () => {
+  const [entry] = buildTranscript([{ role: 'system', content: [{ type: 'text', text: 'note' }] }], {
+    sessionId: '00000000-0000-4000-8000-000000000000',
+    cwd: '/example',
+    model: 'claude-example',
+  });
+  assert.equal(entry?.type, 'attachment');
+  assert.deepEqual(entry?.['rendered'], [{ content: 'note' }]);
+  assert.equal(entry?.['renderedRole'], 'system');
 });
 
 test('中身のない system メッセージは飛ばす', () => {
