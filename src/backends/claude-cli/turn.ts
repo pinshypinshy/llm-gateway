@@ -25,7 +25,7 @@ import {
 } from './transcript.ts';
 import type { TranscriptCache } from './transcript-cache.ts';
 import type { Upstream } from './upstream.ts';
-import { ToolNames, windowServer, type WindowCall } from './window-tools.ts';
+import { toCallToolResult, ToolNames, WindowCalls, windowServer } from './window-tools.ts';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
 /**
@@ -49,31 +49,34 @@ export function startClaudeCliTurn(request: ChatRequest, ctx: TurnContext): Turn
   // クライアントの都合で中断したかの印。SDK の abortController だけで止めると、close と同じく
   // 続きを API に頼むことがあるので、先に interrupt してから SDK の中断を使う
   const aborted = new AbortController();
-  // ターンが終わったら、待っている窓口ツールの呼び出しを終わらせる
-  const calls = new AbortController();
-  const called = Promise.withResolvers<void>();
-  const window =
-    request.tools.length === 0
-      ? undefined
-      : windowServer(request.tools, (call) => {
-          called.resolve();
-          return waitForAbort(call, calls.signal);
-        });
+  const calls = new WindowCalls();
+  const window = request.tools.length === 0 ? undefined : windowServer(request.tools, (call) => calls.call(call));
   const options = buildOptions(request, { ...ctx, abortController, ...(window === undefined ? {} : { window }) });
   // CLI が書いた記録を控えにするため、履歴がなくても sessionStore を渡す
   options.sessionStore = history.store;
   if (history.loaded.length > 0) options.resume = history.sessionId;
   else options.sessionId = history.sessionId;
   const q = query({ prompt: once(input), options });
+  const cli = new CliHandle(q, calls);
+  const events = run(cli, ctx, aborted.signal, history, new SearchMerger(request.webSearch), names);
   return {
-    events: run(q, ctx, aborted.signal, history, new SearchMerger(request.webSearch), names, calls, called.promise),
-    submitToolResult(_result: ToolResult): void {
-      throw new BackendError('internal', 'tool results are not supported until stage 2');
+    events,
+    resume(results): boolean {
+      const converted = new Map<string, CallToolResult>();
+      for (const r of results) {
+        const c = toCallToolResult(r);
+        if (c === undefined) return false;
+        converted.set(r.tool_use_id, c);
+      }
+      calls.supply(converted);
+      return true;
     },
     async abort(): Promise<void> {
       aborted.abort();
-      await shutdown(q);
+      await cli.shutdown();
       abortController.abort();
+      // 結果待ちで読まれずに止まっている繰り返しを終わらせ、記録の削除などの後始末を走らせる
+      await events.return(undefined).catch(() => undefined);
     },
   };
 }
@@ -117,57 +120,41 @@ function prepare(
   return { input, history: { sessionId, loaded, store: transcriptStore(sessionId, loaded) }, names };
 }
 
-/**
- * 窓口ツールの呼び出し。ツールを呼ぶ応答でターンを終え、CLI を閉じるので、結果は返さない。
- * 結果は次のリクエストの履歴として届く（設計書6章「待機中のプロセスを失った場合」の方法で続ける）
- */
-function waitForAbort(_call: WindowCall, signal: AbortSignal): Promise<CallToolResult> {
-  return new Promise((resolve) => {
-    const done = (): void => resolve({ isError: true, content: [{ type: 'text', text: 'The tool call was cancelled.' }] });
-    if (signal.aborted) done();
-    else signal.addEventListener('abort', done, { once: true });
-  });
-}
-
 async function* once<T>(value: T): AsyncIterable<T> {
   yield value;
 }
 
 async function* run(
-  q: Query,
+  cli: CliHandle,
   ctx: TurnContext,
   signal: AbortSignal,
   history: PreparedTurnHistory,
   merger: SearchMerger,
   names: ToolNames,
-  calls: AbortController,
-  called: Promise<void>,
 ): AsyncGenerator<StreamEvent> {
   let sessionId: string | undefined;
   let sawStop = false;
-  // ツールを呼ぶ応答（stop_reason が tool_use）が終わったら、ターンを終える
-  let stopForTools = false;
   let result: SDKResultMessage | undefined;
   try {
     try {
       // for await で抜けると、SDK の return() が CLI を閉じてしまい、閉じる前に interrupt できないので、手で回す
-      read: while (true) {
-        const next = await q.next();
+      while (true) {
+        const next = await cli.query.next();
         if (next.done === true) break;
         const m = next.value;
         if (m.type === 'system' && m.subtype === 'init') {
           sessionId = m.session_id;
         } else if (m.type === 'stream_event') {
-          // サブエージェントのイベントは流さない（段階1では起きない想定）
+          // サブエージェントのイベントは流さない（起きない想定）
           if (m.parent_tool_use_id !== null) continue;
           // まとめた後のイベントで、message_stop が届いたかを判断する（検索の途中の message_stop は流さないため）
           for (const event of merger.push(m.event)) {
-            if (event.type === 'message_delta') stopForTools = event.delta.stop_reason === 'tool_use';
+            if (event.type === 'message_start') cli.toolCallExpected = false;
+            if (event.type === 'message_delta') cli.toolCallExpected = event.delta.stop_reason === 'tool_use';
+            if (event.type === 'message_stop') sawStop = true;
+            // ツールを呼ぶ応答の message_stop のあと、読み手（TurnPool）は結果が届くまで次を読まない。
+            // その間、CLI は窓口ツールの中で結果を待つ
             yield toClientNames(event, names);
-            if (event.type === 'message_stop') {
-              sawStop = true;
-              if (stopForTools) break read;
-            }
           }
         } else if (m.type === 'result') {
           result = m;
@@ -178,11 +165,7 @@ async function* run(
       throw new BackendError('internal', 'CLI failed', { cause: e });
     }
   } finally {
-    // ツールを呼ぶ応答で終えたときは、CLI が窓口ツールを呼ぶのを待ってから閉じる。
-    // 呼ぶ前に interrupt しても、CLI はその後ツールを呼び、閉じたときに続きを API に頼んでしまう（設計書12章）
-    if (stopForTools) await withTimeout(called, INTERRUPT_TIMEOUT_MS);
-    await shutdown(q);
-    calls.abort();
+    await cli.shutdown();
     if (sessionId !== undefined) await removeTranscript(sessionId, ctx);
   }
 
@@ -198,15 +181,38 @@ async function* run(
 const INTERRUPT_TIMEOUT_MS = 2_000;
 
 /**
- * CLI を閉じる。窓口ツールの結果を待っている CLI を close だけで閉じると、CLI は呼び出しを「中断された」結果にして、
- * 閉じ終わるまでの間に続きを API に頼んでしまう（模擬の API で3回届いた。設計書12章）。
- * 先に interrupt でターンをやめさせると、API には何も届かない。
+ * 動いている CLI。閉じる手順を1か所にまとめ、何度呼んでも1回だけ閉じる。
+ *
+ * 窓口ツールの結果を待っている CLI を close（または SDK の abortController）だけで閉じると、CLI は呼び出しを
+ * 「中断された」結果にして、閉じ終わるまでの間に続きを API に頼んでしまう（模擬の API で3回届いた。設計書12章）。
+ * 先に interrupt でターンをやめさせると、API には何も届かない。ただし、ツールを呼ぶ応答が終わってから
+ * 窓口ツールが呼ばれるまでの間に interrupt しても効かないので、その間なら呼ばれるのを待つ。
  */
-async function shutdown(q: Query): Promise<void> {
-  try {
-    await withTimeout(q.interrupt().catch(() => undefined), INTERRUPT_TIMEOUT_MS);
-  } finally {
-    q.close();
+class CliHandle {
+  readonly query: Query;
+  readonly #calls: WindowCalls;
+  /** ツールを呼ぶ応答が終わり、窓口ツールが呼ばれるはずの間か */
+  toolCallExpected = false;
+  #closing: Promise<void> | undefined;
+
+  constructor(query: Query, calls: WindowCalls) {
+    this.query = query;
+    this.#calls = calls;
+  }
+
+  shutdown(): Promise<void> {
+    this.#closing ??= this.#close();
+    return this.#closing;
+  }
+
+  async #close(): Promise<void> {
+    try {
+      if (this.toolCallExpected) await withTimeout(this.#calls.nextCall(), INTERRUPT_TIMEOUT_MS);
+      await withTimeout(this.query.interrupt().catch(() => undefined), INTERRUPT_TIMEOUT_MS);
+    } finally {
+      this.query.close();
+      this.#calls.close();
+    }
   }
 }
 

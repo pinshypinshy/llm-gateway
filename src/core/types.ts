@@ -36,7 +36,7 @@ export interface ClientTool {
   readonly inputSchema: Readonly<Record<string, unknown>>;
 }
 
-/** ツールの結果（段階2で使う） */
+/** クライアントが送ってきた、ツールの結果 */
 export type ToolResult = BetaToolResultBlockParam;
 
 /**
@@ -65,7 +65,12 @@ export interface Turn {
    * 失敗したときは、繰り返しの途中で `BackendError` を投げる。
    */
   readonly events: AsyncIterable<StreamEvent>;
-  submitToolResult(result: ToolResult): void;
+  /**
+   * ツールの結果を待っている窓口ツールに、クライアントが送ってきた結果を渡し、続きを始めさせる。
+   * 渡せない形（変換できないブロックなど）なら何もせず false を返す。呼び出し元はこのターンを閉じ、履歴から作り直す
+   */
+  resume(results: readonly ToolResult[]): boolean;
+  /** ターンを閉じる。読み手が events を最後まで読まなくても、裏側の後始末まで終えてから返る */
   abort(): Promise<void>;
 }
 

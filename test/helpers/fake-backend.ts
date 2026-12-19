@@ -8,11 +8,17 @@ export type Step =
   | { readonly kind: 'wait'; readonly ms: number }
   | { readonly kind: 'fail'; readonly error: Error }
   /** abort が呼ばれるまで止まる */
-  | { readonly kind: 'hang' };
+  | { readonly kind: 'hang' }
+  /** resume が呼ばれるまで止まる（ツールの結果待ち） */
+  | { readonly kind: 'awaitResume' };
 
 export class FakeBackend implements Backend<Owner> {
   readonly requests: { request: ChatRequest; keyName: string }[] = [];
+  /** resume で渡された結果 */
+  readonly resumed: (readonly ToolResult[])[] = [];
   aborts = 0;
+  /** resume で false を返すか（渡せない形の結果を表す） */
+  refuseResume = false;
   #scripts: Step[][] = [];
 
   enqueue(...steps: Step[]): void {
@@ -23,6 +29,7 @@ export class FakeBackend implements Backend<Owner> {
     this.requests.push({ request, keyName: caller.keyName });
     const steps = this.#scripts.shift() ?? [];
     const abort = Promise.withResolvers<void>();
+    let resumed = Promise.withResolvers<void>();
     let aborted = false;
     const self = this;
     async function* events(): AsyncGenerator<StreamEvent> {
@@ -31,14 +38,20 @@ export class FakeBackend implements Backend<Owner> {
         if (s.kind === 'event') yield s.event;
         else if (s.kind === 'wait') await Promise.race([sleep(s.ms), abort.promise]);
         else if (s.kind === 'fail') throw s.error;
-        else await abort.promise;
+        else if (s.kind === 'awaitResume') {
+          await Promise.race([resumed.promise, abort.promise]);
+          resumed = Promise.withResolvers<void>();
+        } else await abort.promise;
       }
       if (aborted) throw new Error('aborted');
     }
     return {
       events: events(),
-      submitToolResult(_r: ToolResult) {
-        throw new Error('not supported');
+      resume(results: readonly ToolResult[]) {
+        if (self.refuseResume) return false;
+        self.resumed.push(results);
+        resumed.resolve();
+        return true;
       },
       async abort() {
         aborted = true;
@@ -68,5 +81,28 @@ export function textReply(text: string, usage = { input: 10, output: 5, cacheRea
     ev({ type: 'content_block_stop', index: 0 }),
     ev({ type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: usage.output } }),
     ev({ type: 'message_stop' }),
+  ];
+}
+
+/** ツールを呼ぶ応答（stop_reason が tool_use）のイベントと、そのあと結果を待つ手順 */
+export function toolUseReply(toolUses: readonly { id: string; name: string; input?: unknown }[]): Step[] {
+  const ev = (event: object): Step => ({ kind: 'event', event: event as StreamEvent });
+  return [
+    ev({
+      type: 'message_start',
+      message: {
+        id: 'msg_fake_tool', type: 'message', role: 'assistant', model: 'claude-mock-1', content: [],
+        stop_reason: null, stop_sequence: null,
+        usage: { input_tokens: 10, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      },
+    }),
+    ...toolUses.flatMap((t, index) => [
+      ev({ type: 'content_block_start', index, content_block: { type: 'tool_use', id: t.id, name: t.name, input: {} } }),
+      ev({ type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(t.input ?? {}) } }),
+      ev({ type: 'content_block_stop', index }),
+    ]),
+    ev({ type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 5 } }),
+    ev({ type: 'message_stop' }),
+    { kind: 'awaitResume' },
   ];
 }

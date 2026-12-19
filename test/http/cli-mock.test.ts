@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { ClaudeCliBackend } from '../../src/backends/claude-cli/backend.ts';
+import { CONTINUE_PROMPT } from '../../src/backends/claude-cli/turn.ts';
 import { parseSse, startTestApp, testKeys, textOf, type TestApp } from '../helpers/app.ts';
 import { createCliWorkdir, type CliWorkdir } from '../helpers/cli-workdir.ts';
 import { startMockAnthropic, type MockAnthropic } from '../mock-anthropic/server.ts';
@@ -66,7 +67,8 @@ test('stream: false でも答えが返る', { timeout: 60_000 }, async () => {
   assert.equal(msg.content[0]?.text, 'まとめた答え');
 });
 
-test('ツールを呼ぶ応答がクライアントの名前で届き、結果を送ると続きが届く', { timeout: 60_000 }, async () => {
+test('ツールを呼ぶ応答がクライアントの名前で届き、結果を送ると、待っていた CLI が続ける', { timeout: 60_000 }, async () => {
+  const before = mock.messageRequests.length;
   const tools = [{ name: 'Bash', description: 'Run a command', input_schema: { type: 'object', properties: { command: { type: 'string' } } } }];
   mock.enqueue(
     { blocks: [{ type: 'tool_use', id: 'toolu_example_http', name: 'mcp__client__Bash', input: { command: 'ls' } }] },
@@ -88,5 +90,11 @@ test('ツールを呼ぶ応答がクライアントの名前で届き、結果�
     { tools },
   );
   assert.equal(textOf(parseSse(await second.text())), 'ファイルは2つです。');
-  assert.ok(JSON.stringify(mock.messageRequests.at(-1)?.body).includes('a.txt\\nb.txt'));
+  const last = JSON.stringify(mock.messageRequests.at(-1)?.body);
+  assert.ok(last.includes('a.txt\\nb.txt'));
+  // 履歴から作り直さず、待っていた CLI が続けた
+  assert.equal(mock.messageRequests.length - before, 2);
+  assert.ok(!last.includes(CONTINUE_PROMPT));
+  const requests = app.logs.filter((e) => e.event === 'request' && e.path === '/v1/messages').slice(-2);
+  assert.deepEqual(requests.map((e) => (e.event === 'request' ? e.resumed : undefined)), [false, true]);
 });

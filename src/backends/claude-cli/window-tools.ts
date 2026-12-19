@@ -11,6 +11,7 @@ import {
   ListToolsRequestSchema,
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
+import type { BetaToolResultBlockParam } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import type { ClientTool } from '../../core/types.ts';
 
 /** 窓口ツールの MCP サーバーの名前。モデルから見える名前は `mcp__client__<元の名前>` になる */
@@ -82,4 +83,90 @@ export function windowServer(
     });
   });
   return { type: 'sdk', name: WINDOW_SERVER, instance: server };
+}
+
+/** 窓口ツールが CLI に返す、呼び出しを取りやめたときの結果 */
+const CANCELLED: CallToolResult = { isError: true, content: [{ type: 'text', text: 'The tool call was cancelled.' }] };
+
+/**
+ * 窓口ツールの呼び出しと、クライアントから届いた結果を、tool_use の ID で突き合わせる（設計書4章）。
+ * CLI は窓口ツールを1つずつ順番に呼ぶので、まとめて届いた結果は ID ごとに取っておき、呼ばれた順に渡す。
+ */
+export class WindowCalls {
+  readonly #results = new Map<string, CallToolResult>();
+  readonly #waiting = new Map<string, (result: CallToolResult) => void>();
+  #closed = false;
+  #onCall: (() => void) | undefined;
+
+  /** 窓口ツールが呼ばれた。結果が届くまで待つ */
+  call(call: WindowCall): Promise<CallToolResult> {
+    this.#onCall?.();
+    const id = call.toolUseId;
+    if (id === undefined || this.#closed) return Promise.resolve(CANCELLED);
+    const ready = this.#results.get(id);
+    if (ready !== undefined) {
+      this.#results.delete(id);
+      return Promise.resolve(ready);
+    }
+    return new Promise((resolve) => this.#waiting.set(id, resolve));
+  }
+
+  /** クライアントから届いた結果を渡す */
+  supply(results: ReadonlyMap<string, CallToolResult>): void {
+    for (const [id, result] of results) {
+      const waiter = this.#waiting.get(id);
+      if (waiter === undefined) {
+        this.#results.set(id, result);
+      } else {
+        this.#waiting.delete(id);
+        waiter(result);
+      }
+    }
+  }
+
+  /** 次に窓口ツールが呼ばれたら（すでに呼ばれて待っていれば、すぐに）終わる promise */
+  nextCall(): Promise<void> {
+    if (this.#waiting.size > 0) return Promise.resolve();
+    return new Promise((resolve) => (this.#onCall = () => {
+      this.#onCall = undefined;
+      resolve();
+    }));
+  }
+
+  /** ターンを閉じた。待っている呼び出しを終わらせる */
+  close(): void {
+    this.#closed = true;
+    for (const waiter of this.#waiting.values()) waiter(CANCELLED);
+    this.#waiting.clear();
+    this.#results.clear();
+  }
+}
+
+/**
+ * クライアントのツールの結果を、MCP の結果の形にする（設計書5章）。
+ * テキストと base64 の画像だけを変換できる。変換できないブロックがあれば undefined を返す
+ * （呼び出し元は、待機中のプロセスを使わずに、履歴から作り直す）。
+ * 上限を超える大きさの結果は、切り詰めずに、大きすぎることをエラーとしてモデルに返す。
+ */
+export function toCallToolResult(result: BetaToolResultBlockParam): CallToolResult | undefined {
+  const blocks = typeof result.content === 'string' ? [{ type: 'text' as const, text: result.content }] : (result.content ?? []);
+  const content: CallToolResult['content'] = [];
+  let size = 0;
+  for (const block of blocks) {
+    if (block.type === 'text') {
+      content.push({ type: 'text', text: block.text });
+      size += block.text.length;
+    } else if (block.type === 'image' && block.source.type === 'base64') {
+      content.push({ type: 'image', data: block.source.data, mimeType: block.source.media_type });
+    } else {
+      return undefined;
+    }
+  }
+  if (size > MAX_RESULT_SIZE_CHARS) {
+    return {
+      isError: true,
+      content: [{ type: 'text', text: `The tool result is too large (${size} characters; the limit is ${MAX_RESULT_SIZE_CHARS}).` }],
+    };
+  }
+  return result.is_error === true ? { isError: true, content } : { content };
 }

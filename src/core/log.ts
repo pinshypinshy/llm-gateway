@@ -21,6 +21,8 @@ export interface RequestLog {
   readonly durationMs: number;
   readonly usage?: Usage;
   readonly toolUses?: number;
+  /** ツールの結果を待っていたターンの続きとして処理したか */
+  readonly resumed?: boolean;
   /** ok、エラーの種類、aborted（クライアントの切断）のどれか */
   readonly result: string;
 }

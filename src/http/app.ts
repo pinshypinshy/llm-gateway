@@ -6,8 +6,8 @@ import { FailureLimiter } from '../auth/failure-limiter.ts';
 import { Owner, type AuthFailure } from '../auth/owner.ts';
 import type { Config } from '../config.ts';
 import { BackendError } from '../core/errors.ts';
-import { TurnLimiter } from '../core/turn-limiter.ts';
-import type { Backend, ChatRequest, StreamEvent, Turn } from '../core/types.ts';
+import { TurnPool, type ActiveTurn } from '../core/turn-pool.ts';
+import type { Backend, ChatRequest, StreamEvent } from '../core/types.ts';
 import { MessageAccumulator } from './accumulate.ts';
 import { clientId, presentedKey, type Listener } from './auth.ts';
 import { ApiError, fromBackendError, internalError } from './errors.ts';
@@ -39,7 +39,17 @@ export function createApp(deps: AppDeps): App {
     maxFailures: deps.config.auth.maxFailures,
     windowMs: deps.config.auth.failureWindowMs,
   });
-  const turns = new TurnLimiter(deps.config.limits.maxTurns);
+  const turns = new TurnPool({
+    maxTurns: deps.config.limits.maxTurns,
+    waitMs: deps.config.limits.toolWaitMs,
+    schedule(fn, ms) {
+      const timer = setTimeout(fn, ms);
+      // 待機中のターンのために、プロセスの終了を止めない
+      timer.unref();
+      return () => clearTimeout(timer);
+    },
+    onClose: (reason) => deps.logger({ event: 'warning', code: `waiting_turn_closed_${reason}` }),
+  });
   const pingIntervalMs = deps.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
 
   async function handle(req: IncomingMessage, res: ServerResponse, listener: Listener): Promise<void> {
@@ -107,29 +117,27 @@ export function createApp(deps: AppDeps): App {
     const route = deps.config.models.find((m) => m.id === parsed.model);
     if (route === undefined) throw new ApiError(404, 'not_found_error', `Model '${parsed.model}' is not available.`);
 
-    const release = turns.tryAcquire();
-    if (release === undefined) {
+    const chat: ChatRequest = {
+      ...parsed.chat,
+      model: route.model,
+      // Web 検索は、許可したキーからの、tools のないリクエストにだけ有効にする（設計書7章）
+      webSearch: owner.webSearch && !parsed.hasTools,
+    };
+    // ツールの結果を待っているターンの続きなら、そのターンに結果を渡して続ける（設計書4章）
+    const resumed = await turns.resume(chat, owner.keyName);
+    log.resumed = resumed !== undefined;
+    const turn = resumed ?? (await turns.start(chat, owner.keyName, () => deps.backend.startTurn(chat, owner)));
+    if (turn === undefined) {
       throw new ApiError(429, 'rate_limit_error', 'Too many requests are running.', TURN_LIMIT_RETRY_AFTER);
     }
-    try {
-      const chat: ChatRequest = {
-        ...parsed.chat,
-        model: route.model,
-        // Web 検索は、許可したキーからの、tools のないリクエストにだけ有効にする（設計書7章）
-        webSearch: owner.webSearch && !parsed.hasTools,
-      };
-      const turn = await deps.backend.startTurn(chat, owner);
-      const usage = new UsageCollector();
-      const outcome = parsed.stream
-        ? await streamTurn(res, turn, usage, pingIntervalMs)
-        : await respondWhole(res, turn, usage);
-      log.usage = usage.usage;
-      log.toolUses = usage.toolUses;
-      log.status = outcome === 'aborted' ? 499 : 200;
-      log.result = outcome;
-    } finally {
-      release();
-    }
+    const usage = new UsageCollector();
+    const outcome = parsed.stream
+      ? await streamTurn(res, turn, usage, pingIntervalMs)
+      : await respondWhole(res, turn, usage);
+    log.usage = usage.usage;
+    log.toolUses = usage.toolUses;
+    log.status = outcome === 'aborted' ? 499 : 200;
+    log.result = outcome;
   }
 
   return {
@@ -156,7 +164,7 @@ type Outcome = 'ok' | 'aborted';
  * ストリームで返す。ヘッダーは最初のイベントか ping まで送らない。
  * 始まる前の失敗（ログイン切れなど）を、状態コード付きで返せるようにするため。
  */
-async function streamTurn(res: ServerResponse, turn: Turn, usage: UsageCollector, pingIntervalMs: number): Promise<Outcome> {
+async function streamTurn(res: ServerResponse, turn: ActiveTurn, usage: UsageCollector, pingIntervalMs: number): Promise<Outcome> {
   let aborted = false;
   const onClose = (): void => {
     if (res.writableEnded) return;
@@ -186,7 +194,7 @@ async function streamTurn(res: ServerResponse, turn: Turn, usage: UsageCollector
   }, Math.max(10, Math.floor(pingIntervalMs / 3)));
 
   try {
-    for await (const event of turn.events) {
+    for await (const event of turn.response()) {
       usage.push(event);
       write(event.type, event);
     }
@@ -206,7 +214,7 @@ async function streamTurn(res: ServerResponse, turn: Turn, usage: UsageCollector
   }
 }
 
-async function respondWhole(res: ServerResponse, turn: Turn, usage: UsageCollector): Promise<Outcome> {
+async function respondWhole(res: ServerResponse, turn: ActiveTurn, usage: UsageCollector): Promise<Outcome> {
   let aborted = false;
   const onClose = (): void => {
     if (res.writableEnded) return;
@@ -216,7 +224,7 @@ async function respondWhole(res: ServerResponse, turn: Turn, usage: UsageCollect
   res.on('close', onClose);
   const acc = new MessageAccumulator();
   try {
-    for await (const event of turn.events as AsyncIterable<StreamEvent>) {
+    for await (const event of turn.response() as AsyncIterable<StreamEvent>) {
       usage.push(event);
       acc.push(event);
     }
