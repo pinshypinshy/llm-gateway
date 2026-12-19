@@ -72,9 +72,9 @@ export function createApp(deps: AppDeps): App {
     }
     const clientFile = req.method === 'GET' ? deps.clientFiles?.get(path) : undefined;
     if (clientFile !== undefined) {
-      // セットアップ用のスクリプト。キーなしで返す（設計書10章「クライアントのセットアップ」）
-      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-cache' });
-      res.end(clientFile);
+      // セットアップの案内とスクリプト。キーなしで返す（設計書10章「クライアントのセットアップ」）
+      res.writeHead(200, clientFile.headers);
+      res.end(clientFile.body);
       return;
     }
 

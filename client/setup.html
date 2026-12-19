@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Claude Code を llm-gateway につなぐ</title>
+<!-- llm-gateway が配るセットアップの案内（設計書10章「クライアントのセットアップ」）。__LLM_GATEWAY_URL__ は、配るときに設定の public_url に置き換わる -->
+<style>
+  :root {
+    --bg: #f6f6f4; --card: #ffffff; --text: #1d1d1b; --muted: #66665f; --line: #e3e3de;
+    --accent: #2f5bd3; --code-bg: #1f2125; --code-text: #f2f2ee; --note: #fff7e0; --note-line: #e7c766;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141414; --card: #1e1e1e; --text: #ececea; --muted: #a3a39c; --line: #34342f;
+      --accent: #7c9cff; --code-bg: #0b0b0c; --code-text: #ececea; --note: #2a2516; --note-line: #7a6522;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.75 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+  }
+  main { max-width: 720px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 26px; line-height: 1.4; margin: 0 0 8px; }
+  h2 { font-size: 20px; margin: 40px 0 12px; padding-top: 8px; border-top: 1px solid var(--line); }
+  h3 { font-size: 17px; margin: 28px 0 8px; }
+  p { margin: 8px 0; }
+  .lead { color: var(--muted); margin-bottom: 24px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; margin: 16px 0; }
+  ol.steps { padding-left: 0; list-style: none; counter-reset: step; margin: 0; }
+  ol.steps > li { counter-increment: step; position: relative; padding: 0 0 20px 44px; }
+  ol.steps > li::before {
+    content: counter(step); position: absolute; left: 0; top: 0;
+    width: 30px; height: 30px; border-radius: 50%; background: var(--accent); color: #fff;
+    font-weight: 700; text-align: center; line-height: 30px; font-size: 15px;
+  }
+  ol.steps > li > strong:first-child { display: block; }
+  kbd {
+    font: 600 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 0 6px; background: var(--card);
+  }
+  code { font: 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  p code, li code, td code { background: var(--line); border-radius: 4px; padding: 1px 5px; }
+  .cmd { display: flex; align-items: stretch; margin: 10px 0; border-radius: 10px; overflow: hidden; background: var(--code-bg); }
+  .cmd code { flex: 1; color: var(--code-text); background: transparent; border-radius: 0; padding: 12px 14px; white-space: pre-wrap; word-break: break-all; }
+  .cmd button {
+    flex: none; border: 0; background: var(--accent); color: #fff; font: inherit; font-size: 14px; font-weight: 600;
+    padding: 0 16px; cursor: pointer;
+  }
+  .cmd button:active { opacity: .8; }
+  pre.screen {
+    background: var(--code-bg); color: var(--code-text); border-radius: 10px; padding: 12px 14px; margin: 10px 0;
+    font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-x: auto; white-space: pre-wrap;
+  }
+  .note { background: var(--note); border-left: 4px solid var(--note-line); border-radius: 6px; padding: 10px 14px; margin: 12px 0; }
+  .tabs { display: flex; gap: 8px; margin: 16px 0 0; }
+  .tabs button {
+    flex: 1; font: inherit; font-weight: 600; padding: 10px; border-radius: 10px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--card); color: var(--text);
+  }
+  .tabs button[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 15px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 6px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; font-size: 13px; }
+  .muted { color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Claude Code を llm-gateway につなぐ</h1>
+  <p class="lead">パソコンの Claude Code（AI に作業を手伝ってもらうためのアプリ）を、このサーバーを通して使えるようにする手順です。コマンドを1つ貼り付けて、キーを入れるだけで終わります。</p>
+
+  <div class="card">
+    <strong>始める前に用意するもの</strong>
+    <ul>
+      <li><strong>キー</strong>：<code>lgw-</code> で始まる長い文字列です。このサーバーを管理している人から受け取ってください。人に見せたり、送ったりしないでください</li>
+      <li><strong>パソコン</strong>：Mac か Windows。インターネットにつながっていること</li>
+    </ul>
+    <p class="muted">Claude Code がまだ入っていなくても大丈夫です。手順の中で自動で入ります。</p>
+  </div>
+
+  <div class="tabs" role="tablist">
+    <button role="tab" id="tab-mac" aria-selected="true" aria-controls="mac">Mac の場合</button>
+    <button role="tab" id="tab-win" aria-selected="false" aria-controls="win">Windows の場合</button>
+  </div>
+
+  <section id="mac" role="tabpanel" aria-labelledby="tab-mac">
+    <h2>Mac でのセットアップ</h2>
+    <ol class="steps">
+      <li>
+        <strong>「ターミナル」を開く</strong>
+        <kbd>⌘ command</kbd> と <kbd>スペース</kbd> を同時に押し、出てきた検索欄に「ターミナル」と入れて <kbd>return</kbd> を押します。文字を打ち込む黒か白の窓が開きます。
+      </li>
+      <li>
+        <strong>次のコマンドをコピーする</strong>
+        右の「コピー」を押します。
+        <div class="cmd"><code>curl -fsSL __LLM_GATEWAY_URL__/install | sh</code><button type="button">コピー</button></div>
+      </li>
+      <li>
+        <strong>ターミナルに貼り付けて実行する</strong>
+        ターミナルの窓をクリックしてから <kbd>⌘ command</kbd> + <kbd>V</kbd> で貼り付け、<kbd>return</kbd> を押します。Claude Code が入っていなければ、ここで自動で入ります（数分かかることがあります）。
+      </li>
+      <li>
+        <strong>キーを聞かれたら、貼り付けて return</strong>
+        次のように表示されたら、受け取ったキーをコピーして <kbd>⌘ command</kbd> + <kbd>V</kbd> で貼り付け、<kbd>return</kbd> を押します。
+        <pre class="screen">Key for llm-gateway (lgw-...):</pre>
+        <div class="note">貼り付けても<strong>画面には何も出ません</strong>が、ちゃんと入っています。そのまま <kbd>return</kbd> を押してください。</div>
+      </li>
+      <li>
+        <strong>「Done.」と出たら完了</strong>
+        <pre class="screen">The key works.
+...
+Done. Open a new terminal and run: claude</pre>
+        ターミナルの窓をいったん閉じてください（<kbd>⌘ command</kbd> + <kbd>Q</kbd>）。
+      </li>
+    </ol>
+  </section>
+
+  <section id="win" role="tabpanel" aria-labelledby="tab-win" hidden>
+    <h2>Windows でのセットアップ</h2>
+    <ol class="steps">
+      <li>
+        <strong>「PowerShell」を開く</strong>
+        画面左下のスタートボタン（Windows のマーク）を押し、「PowerShell」と入れて、出てきた「Windows PowerShell」を開きます。文字を打ち込む青か黒の窓が開きます。「管理者として実行」は使わなくて大丈夫です。
+      </li>
+      <li>
+        <strong>次のコマンドをコピーする</strong>
+        右の「コピー」を押します。
+        <div class="cmd"><code>irm __LLM_GATEWAY_URL__/install.ps1 | iex</code><button type="button">コピー</button></div>
+      </li>
+      <li>
+        <strong>PowerShell に貼り付けて実行する</strong>
+        PowerShell の窓の中で<strong>右クリック</strong>すると貼り付けられます（<kbd>Ctrl</kbd> + <kbd>V</kbd> でも可）。そのあと <kbd>Enter</kbd> を押します。Claude Code が入っていなければ、ここで自動で入ります（数分かかることがあります）。
+      </li>
+      <li>
+        <strong>キーを聞かれたら、貼り付けて Enter</strong>
+        次のように表示されたら、受け取ったキーをコピーして右クリックで貼り付け、<kbd>Enter</kbd> を押します。
+        <pre class="screen">Key for llm-gateway (lgw-...):</pre>
+        <div class="note">貼り付けても画面には <code>*</code> が並ぶだけで、キーそのものは表示されません。そのまま <kbd>Enter</kbd> を押してください。</div>
+      </li>
+      <li>
+        <strong>「Done.」と出たら完了</strong>
+        <pre class="screen">The key works.
+...
+Done. Open a new terminal and run: claude</pre>
+        PowerShell の窓をいったん閉じてください（右上の ×）。
+      </li>
+    </ol>
+  </section>
+
+  <h2>はじめて使う</h2>
+  <ol class="steps">
+    <li>
+      <strong>ターミナル（Windows は PowerShell）を、もう一度開く</strong>
+      セットアップの後は、<strong>新しく開いた窓</strong>でないと使えません。
+    </li>
+    <li>
+      <strong><code>claude</code> と入れて実行する</strong>
+      <div class="cmd"><code>claude</code><button type="button">コピー</button></div>
+    </li>
+    <li>
+      <strong>最初の3つの画面に答える（初回だけ）</strong>
+      <table>
+        <tr><th>出てくる画面</th><th>すること</th></tr>
+        <tr><td>Choose the text style…（見た目の色）</td><td>そのまま <kbd>Enter</kbd>（あとで変えられます）</td></tr>
+        <tr><td>Security notes（注意書き）</td><td><kbd>Enter</kbd></td></tr>
+        <tr><td>Trust this folder?（このフォルダを信頼するか）</td><td><kbd>↓</kbd> で「Yes, I trust this folder」を選んで <kbd>Enter</kbd>。最初は「No, exit」が選ばれているので注意</td></tr>
+      </table>
+      ログインの画面は出ません。下の方に入力欄（<code>❯</code>）が出たら、日本語で話しかけて使えます。
+    </li>
+  </ol>
+  <div class="note">Claude Code は、開いているフォルダの中のファイルを読んだり書き換えたりします。作業したいフォルダに移ってから <code>claude</code> を起動してください。</div>
+
+  <h2>つなぎ方を切り替える</h2>
+  <p>セットアップすると、Claude Code はいつもこのサーバーを通るようになります。次のコマンドで切り替えられます。切り替えたら、Claude Code を起動し直してください。</p>
+  <table>
+    <tr><th>コマンド</th><th>すること</th></tr>
+    <tr><td><code>llm-gateway off</code></td><td>このサーバーを通さない（自分のアカウントで直接つなぐ）。セットアップの前の設定に戻ります</td></tr>
+    <tr><td><code>llm-gateway on</code></td><td>このサーバーを通すように戻す</td></tr>
+    <tr><td><code>llm-gateway status</code></td><td>今どちらになっているかを表示する</td></tr>
+  </table>
+  <p>キーを新しいものに替えるときは、セットアップのコマンドをもう一度実行してください。何度実行しても大丈夫です。</p>
+
+  <h2>このサーバーを通している間にできないこと</h2>
+  <ul>
+    <li>Claude Code の Web 検索</li>
+    <li>スマートフォンなどから操作する Remote Control</li>
+    <li>デスクトップアプリ版の Claude（ターミナルの <code>claude</code> でだけ使えます）</li>
+    <li>claude.ai のアカウントに登録したスキルやコネクタ</li>
+  </ul>
+
+  <h2>うまくいかないとき</h2>
+  <table>
+    <tr><th>表示</th><th>原因と対処</th></tr>
+    <tr><td><code>That does not look like a key</code></td><td>貼り付けたものがキーではありません。<code>lgw-</code> で始まる文字列を、最初から最後までコピーし直してください</td></tr>
+    <tr><td><code>The gateway did not accept this key</code></td><td>キーが間違っているか、使えなくなっています。もう一度貼り付けて、だめなら管理している人に確かめてください</td></tr>
+    <tr><td><code>too many failed attempts</code></td><td>失敗が続いたので、しばらく受け付けなくなっています。10分ほど待ってから、もう一度実行してください</td></tr>
+    <tr><td><code>could not check the key (HTTP …)</code></td><td>サーバーにつながりませんでした。インターネットにつながっているかを確かめ、少し待ってからやり直してください</td></tr>
+    <tr><td><code>command not found: claude</code>（Mac）<br>「claude は認識されません」（Windows）</td><td>セットアップの後に窓を開き直していません。窓を閉じて、新しく開いてから実行してください</td></tr>
+    <tr><td>Claude Code の中で <code>401</code> や <code>authentication</code> のエラー</td><td>キーが使えなくなっています。管理している人に新しいキーをもらい、セットアップのコマンドをもう一度実行してください</td></tr>
+    <tr><td>Claude Code の中で <code>429</code> や <code>usage limit</code></td><td>このキーで使える量の上限に達しました。表示された時刻になると、また使えます</td></tr>
+  </table>
+  <p class="muted">それでも直らないときは、表示された文をそのままコピーして、管理している人に送ってください。</p>
+</main>
+<script>
+  // Mac と Windows の切り替え。開いた端末に合わせて最初のタブを選ぶ
+  const tabs = [...document.querySelectorAll('[role="tab"]')];
+  function select(tab) {
+    for (const t of tabs) {
+      const on = t === tab;
+      t.setAttribute('aria-selected', String(on));
+      document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
+    }
+  }
+  tabs.forEach((t) => t.addEventListener('click', () => select(t)));
+  if (/Windows/i.test(navigator.userAgent)) select(document.getElementById('tab-win'));
+
+  // コピーのボタン。クリップボードが使えなければ、文字を選んだ状態にして手でコピーしてもらう
+  for (const button of document.querySelectorAll('.cmd button')) {
+    button.addEventListener('click', async () => {
+      const code = button.previousElementSibling;
+      try {
+        await navigator.clipboard.writeText(code.textContent);
+        button.textContent = 'コピーした';
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(code);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        button.textContent = '選んだので ⌘C / Ctrl+C';
+      }
+      setTimeout(() => (button.textContent = 'コピー'), 2500);
+    });
+  }
+</script>
+</body>
+</html>

@@ -8,7 +8,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 import { promisify } from 'node:util';
-import { CLIENT_DIR, loadClientFiles } from '../../src/http/client-files.ts';
+import { CLIENT_DIR, loadClientFiles, type ClientFile } from '../../src/http/client-files.ts';
 import { startTestApp, testKeys, type TestApp } from '../helpers/app.ts';
 
 const noBackend = {
@@ -18,7 +18,7 @@ const noBackend = {
 };
 
 let app: TestApp;
-let files: Map<string, string>;
+let files: Map<string, ClientFile>;
 let keys: ReturnType<typeof testKeys>;
 let home: string;
 
@@ -27,7 +27,7 @@ beforeEach(async () => {
   files = new Map();
   app = await startTestApp({ backend: noBackend as never, keys: keys.records, clientFiles: files });
   // 配る中身に、立てたサーバーの URL を埋め込む（本番では設定の public_url）
-  for (const [path, text] of await loadClientFiles(CLIENT_DIR, app.directUrl)) files.set(path, text);
+  for (const [path, file] of await loadClientFiles(CLIENT_DIR, app.directUrl)) files.set(path, file);
   home = await mkdtemp(join(tmpdir(), 'lgw-install-'));
 });
 afterEach(async () => {
@@ -45,6 +45,14 @@ test('配るファイルはキーなしで取れ、セットアップ用には U
   assert.ok((await (await fetch(`${app.directUrl}/install.ps1`)).text()).includes(`$Url = '${app.directUrl}'`));
   assert.equal((await fetch(`${app.directUrl}/client/llm-gateway`)).status, 200);
   assert.equal((await fetch(`${app.directUrl}/client/llm-gateway.ps1`)).status, 200);
+  const page = await fetch(`${app.directUrl}/`);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('content-type') ?? '', /^text\/html/);
+  assert.match(page.headers.get('content-security-policy') ?? '', /default-src 'none'/);
+  const html = await page.text();
+  assert.ok(html.includes(`curl -fsSL ${app.directUrl}/install | sh`));
+  assert.ok(html.includes(`irm ${app.directUrl}/install.ps1 | iex`));
+  assert.ok(!html.includes('__LLM_GATEWAY_URL__'));
   // 配るのは決まったパスだけ
   assert.equal((await fetch(`${app.directUrl}/client/install.sh`)).status, 401);
 });

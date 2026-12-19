@@ -437,7 +437,10 @@ interface Backend<C extends Caller> {
 4. 切り替えのコマンドをサーバーから取って置き、`on` を実行する
 
 - 何度動かしても同じ結果になる。キーの入れ替えやコマンドの更新にも使う。`off` で戻る先は、最初に `on` した前の状態のまま
-- 配るのは llm-gateway 自身（`src/http/client-files.ts`）。`GET /install`・`/install.ps1`・`/client/llm-gateway`・`/client/llm-gateway.ps1` を、キーなしで返す。中身は起動時に `client/` から読む
+- 配るのは llm-gateway 自身（`src/http/client-files.ts`）。`GET /install`・`/install.ps1`・`/client/llm-gateway`・`/client/llm-gateway.ps1` を、キーなしで返す。中身は起動時に `client/` から読む（変えたら起動し直す）
+- `GET /` は、セットアップの案内のページ（`client/setup.html`）を返す。コマンドに慣れていない人が読む前提で、ターミナル（PowerShell）の開き方、貼り付け方、初回の3つの画面への答え方、切り替え方、表示ごとの対処を書く。開いた端末に合わせて、Mac と Windows の手順を切り替えて見せる
+  - 外部のファイルを読まない1枚の HTML にし、`Content-Security-Policy` でページの中のスタイルとスクリプトだけを許す。ほかのサイトの枠には出させない（`frame-ancestors 'none'`）。検索エンジンには載せない（`noindex`）
+  - 画面の表示の文（`Key for llm-gateway`、エラーの文など）は、スクリプトの英語の表示をそのまま載せている。スクリプトの表示を変えたら、ページも直す
   - スクリプトに埋め込む接続先は、設定の `[client]` の `public_url`。要求のヘッダー（`Host`）から作らないのは、偽ったヘッダーで別の接続先を埋め込ませないため。スクリプトに文字列として埋め込むので、`https://<ホスト>[:ポート]` の形だけを受け付ける。省略すると配らない
   - スクリプトには秘密の情報が入らないので、公開してよい。`curl … | sh` は配る側を信じる形で、HTTPS で自分のドメインから配ることで受け入れる
 - Mac 用（`install.sh`）は、パイプで渡されて動くので、問いは `/dev/tty` から読む。キーは `curl` の引数ではなく標準入力で渡す（ほかのプロセスから見えないように）。画面に出さない設定は、問いを出す前にする（すぐに打たれた文字が出ないように。テストで見つけた）
@@ -469,7 +472,7 @@ src/
 test/
   mock-anthropic/      台本どおりに返す、模擬の Messages API
   e2e/                 本物の claude をクライアント役にして、端から端まで通す
-client/                クライアントのセットアップ用スクリプトと切り替えのコマンド（Mac 用と Windows 用）
+client/                クライアントのセットアップの案内のページ、セットアップ用スクリプトと切り替えのコマンド（Mac 用と Windows 用）
 spike/stage0/          段階0の検証スクリプト（本番のコードではない）
 docs/design.md
 CLAUDE.md              Claude Code 向けの作業の進め方

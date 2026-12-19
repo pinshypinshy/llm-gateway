@@ -128,7 +128,7 @@ curl -fsSL https://llm.example.com/install | sh       # Mac
 irm https://llm.example.com/install.ps1 | iex         # Windows（PowerShell）
 ```
 
-そのあとは `llm-gateway off` で直接の接続に戻し、`llm-gateway on` で経由に戻す。詳しくは [docs/client-setup.md](docs/client-setup.md)。
+そのあとは `llm-gateway off` で直接の接続に戻し、`llm-gateway on` で経由に戻す。サーバーの `/` で、コマンドに慣れていない人向けの案内のページを出す。詳しくは [docs/client-setup.md](docs/client-setup.md)。
 
 ## 開発
 
