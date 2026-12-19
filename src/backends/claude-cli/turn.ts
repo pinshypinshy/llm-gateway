@@ -8,9 +8,11 @@ import {
   type SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { MessageParam } from '@anthropic-ai/sdk/resources';
+import { randomUUID } from 'node:crypto';
 import { BackendError } from '../../core/errors.ts';
 import type { ChatRequest, StreamEvent, ToolResult, Turn } from '../../core/types.ts';
 import { buildOptions } from './options.ts';
+import { buildTranscript, normalizeHistory, transcriptStore } from './transcript.ts';
 import type { Upstream } from './upstream.ts';
 
 export interface TurnContext {
@@ -19,12 +21,14 @@ export interface TurnContext {
 }
 
 export function startClaudeCliTurn(request: ChatRequest, ctx: TurnContext): Turn {
-  const input = toInput(request);
+  const { input, history } = prepare(request, ctx.cwd);
   const abortController = new AbortController();
-  const q = query({
-    prompt: once(input),
-    options: buildOptions(request, { ...ctx, abortController }),
-  });
+  const options = buildOptions(request, { ...ctx, abortController });
+  if (history !== undefined) {
+    options.sessionStore = history.store;
+    options.resume = history.sessionId;
+  }
+  const q = query({ prompt: once(input), options });
   return {
     events: run(q, ctx.cwd, abortController.signal),
     submitToolResult(_result: ToolResult): void {
@@ -37,23 +41,32 @@ export function startClaudeCliTurn(request: ChatRequest, ctx: TurnContext): Turn
   };
 }
 
-/** 最後のメッセージを、CLI への入力にする */
-function toInput(request: ChatRequest): SDKUserMessage {
-  // 段階1の区切り2では、履歴のない1問だけを扱う。履歴は区切り3で transcript.ts が受け持つ
-  if (request.messages.length !== 1) {
-    throw new BackendError('invalid_request', 'conversation history is not supported yet');
-  }
-  const last = request.messages[0];
+/**
+ * 最後のメッセージを CLI への入力にし、それより前を、読み込ませる履歴にする（設計書4章・6章）。
+ * 履歴は毎回、クライアントが送ってきたものから作り直す。
+ */
+function prepare(
+  request: ChatRequest,
+  cwd: string,
+): { input: SDKUserMessage; history?: { sessionId: string; store: ReturnType<typeof transcriptStore> } } {
+  const messages = normalizeHistory(request.messages);
+  const last = messages.at(-1);
   if (last === undefined || last.role !== 'user') {
     throw new BackendError('invalid_request', 'the last message must be from the user');
   }
-  return {
+  const input: SDKUserMessage = {
     type: 'user',
     // SDK の型は Beta でない版だが、CLI は中身をそのまま API に送る。
     // Beta 版にしかないブロックの扱いは、HTTP の窓口の検証で絞る（区切り5）
     message: { role: 'user', content: last.content as MessageParam['content'] },
     parent_tool_use_id: null,
   };
+  const earlier = messages.slice(0, -1);
+  if (earlier.length === 0) return { input };
+
+  const sessionId = randomUUID();
+  const entries = buildTranscript(earlier, { sessionId, cwd, model: request.model });
+  return { input, history: { sessionId, store: transcriptStore(sessionId, entries) } };
 }
 
 async function* once<T>(value: T): AsyncIterable<T> {

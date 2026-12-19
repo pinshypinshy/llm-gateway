@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { ClaudeCliBackend } from '../../../src/backends/claude-cli/backend.ts';
 import { SERVER_NOTES } from '../../../src/backends/claude-cli/system-prompt.ts';
-import type { StreamEvent } from '../../../src/core/types.ts';
+import type { ChatRequest, StreamEvent } from '../../../src/core/types.ts';
 import { createCliWorkdir, type CliWorkdir } from '../../helpers/cli-workdir.ts';
 import { MOCK_MODEL, startMockAnthropic, type MockAnthropic } from '../../mock-anthropic/server.ts';
 
@@ -78,4 +78,85 @@ test('API に送られるツールの一覧に、実行できるツールが含�
     const tools = (r.body as { tools?: unknown[] }).tools ?? [];
     assert.deepEqual(tools, [], JSON.stringify(tools).slice(0, 500));
   }
+});
+
+/** 1つのターンを最後まで流し、答えの文を返す */
+async function runTurn(messages: ChatRequest['messages']): Promise<string> {
+  const turn = await backend.startTurn(
+    { model: MOCK_MODEL, system: [{ type: 'text', text: 'example' }], messages, webSearch: false },
+    caller,
+  );
+  let text = '';
+  for await (const e of turn.events) {
+    if (e.type === 'content_block_delta' && e.delta.type === 'text_delta') text += e.delta.text;
+  }
+  return text;
+}
+
+interface SentMessage {
+  role: string;
+  content: string | { type: string; text?: string; signature?: string }[];
+}
+
+/**
+ * 模擬の API が最後に受け取った messages を、役割と文の並びにする。
+ * CLI が末尾に足す環境情報の `system` メッセージ（設計書5章）は除く。
+ */
+function lastSentMessages(): { role: string; texts: string[]; raw: string }[] {
+  const body = mock.messageRequests.at(-1)?.body as { messages: SentMessage[] };
+  const added = body.messages.at(-1);
+  assert.equal(added?.role, 'system');
+  assert.ok(JSON.stringify(added?.content).includes('# Environment'));
+  return body.messages.slice(0, -1).map((m) => ({
+    role: m.role,
+    texts: typeof m.content === 'string' ? [m.content] : m.content.flatMap((b) => (b.text === undefined ? [] : [b.text])),
+    raw: JSON.stringify(m.content),
+  }));
+}
+
+// 設計書11章のテスト1（段階1では、ツールを含まない形）
+test('履歴が、欠けずに順番どおり API まで届く', { timeout: 60_000 }, async () => {
+  mock.enqueue({ text: '3つ目の答え' });
+  const answer = await runTurn([
+    { role: 'user', content: '質問その1' },
+    {
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: '考えた内容', signature: 'sig-example-1' },
+        { type: 'text', text: '答えその1' },
+      ],
+    },
+    { role: 'user', content: '質問その2' },
+  ]);
+  assert.equal(answer, '3つ目の答え');
+
+  const sent = lastSentMessages();
+  assert.deepEqual(sent.map((m) => m.role), ['user', 'assistant', 'user']);
+  assert.ok(sent[0]?.texts.includes('質問その1'));
+  assert.ok(sent[1]?.texts.includes('答えその1'));
+  assert.ok(sent[1]?.raw.includes('sig-example-1'), '思考ブロックの署名が届いている');
+  assert.ok(sent[2]?.texts.includes('質問その2'));
+
+  assert.deepEqual(await listSessions({ dir: workdir.cwd }), []);
+});
+
+// 設計書11章のテスト5
+test('履歴を巻き戻したリクエストに、取り消した内容が混ざらない', { timeout: 60_000 }, async () => {
+  mock.enqueue({ text: '元の答え' }, { text: '巻き戻した後の答え' });
+  await runTurn([
+    { role: 'user', content: '最初の質問' },
+    { role: 'assistant', content: '取り消される答え' },
+    { role: 'user', content: '取り消される質問' },
+  ]);
+  await runTurn([
+    { role: 'user', content: '最初の質問' },
+    { role: 'assistant', content: '書き直した答え' },
+    { role: 'user', content: '新しい質問' },
+  ]);
+
+  const all = JSON.stringify(mock.messageRequests.at(-1)?.body);
+  assert.ok(all.includes('書き直した答え'));
+  assert.ok(all.includes('新しい質問'));
+  assert.ok(!all.includes('取り消される答え'));
+  assert.ok(!all.includes('取り消される質問'));
 });
