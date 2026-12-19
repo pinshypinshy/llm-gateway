@@ -6,7 +6,7 @@
 
 ## 1. 準備（最初の1回だけ）
 
-1. サーバーでキーを発行する（`node src/cli.ts keys issue <名前>`）。キーのファイルを、クライアントの `~/.config/llm-gateway/` に置く。置くキーのファイルは1つだけにする
+1. サーバーでキーを発行する（`node src/cli.ts keys add <名前>`）。キーのファイルを、クライアントの `~/.config/llm-gateway/` に置く。置くキーのファイルは1つだけにする
    ```
    mkdir -p ~/.config/llm-gateway
    chmod 600 ~/.config/llm-gateway/<名前>.key
