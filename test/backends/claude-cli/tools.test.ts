@@ -324,3 +324,27 @@ test('ツールの結果のあとの system のメッセージも、system の�
   const next = sentMessages(mock.messageRequests.length - 1);
   assert.deepEqual(next.slice(0, previous.length), previous);
 });
+
+test('結果を待ったまま閉じたターンも控えにし、履歴から作り直したリクエストの頭が前回と同じになる', { timeout: 60_000 }, async () => {
+  mock.enqueue(
+    { blocks: [{ type: 'tool_use', id: 'toolu_example_park', name: 'mcp__client__Read', input: { path: '/example/p.txt' } }] },
+    { text: '読みました。' },
+  );
+  const question: BetaMessageParam = { role: 'user', content: 'p.txt を読んで' };
+  const turn = await backend.startTurn(request([question]), testOwner());
+  await readResponse(turn.events[Symbol.asyncIterator]());
+  const previous = sentMessages(mock.messageRequests.length - 1);
+  await turn.abort();
+
+  await collect(request([
+    question,
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_example_park', name: 'Read', input: { path: '/example/p.txt' } }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_example_park', content: '中身P' }] },
+    { role: 'system', content: '<total_tokens>1000 tokens left</total_tokens>' },
+  ]));
+  const next = sentMessages(mock.messageRequests.length - 1);
+  // 前回送った内容（質問と CLI の環境情報）のあとに、前回の応答（ツールの呼び出し）が続く
+  assert.deepEqual(next.slice(0, previous.length), previous);
+  assert.ok(next[previous.length]?.includes('toolu_example_park'));
+  assert.ok(next[previous.length]?.startsWith('["assistant"'));
+});

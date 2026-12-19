@@ -209,14 +209,16 @@ async function* run(
   } finally {
     await cli.shutdown();
     if (sessionId !== undefined) await removeTranscript(sessionId, ctx);
+    // 応答が1つでも終わっていれば控えにする。ツールの結果を待ったまま閉じたターン（続きを履歴から作り直すとき）
+    // の控えも、ツールの呼び出しまでは正しい内容なので、作り直したリクエストのキャッシュに効く。
+    // 閉じたときに CLI が書き足す記録（中断の印など）は、クライアントの履歴と一致しないので使われない
+    if (sawStop) ctx.cache.remember(history.loaded, history.store.appended, history.afterInput);
   }
 
   if (signal.aborted) throw new BackendError('internal', 'turn aborted');
   if (result?.is_error) throw classifyError(result);
   // 成功かどうかは、終了コードや subtype ではなく、message_stop が届いたかで判断する（設計書10章）
   if (!sawStop) throw new BackendError('internal', 'message_stop was not received');
-  // 正常に終わったターンだけを控えにする
-  ctx.cache.remember(history.loaded, history.store.appended, history.afterInput);
 }
 
 /** interrupt に応じなかったときに、待たずに閉じるまでの時間 */
