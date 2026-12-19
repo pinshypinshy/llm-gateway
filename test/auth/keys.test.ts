@@ -77,3 +77,47 @@ test('コマンドで発行・一覧・失効ができ、キーは一度だけ�
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test('--json では、結果もエラーも1つの JSON で標準出力に書き、ハッシュは出さない', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'llm-gateway-home-'));
+  const env = { ...process.env, HOME: home };
+  const cli = join(import.meta.dirname, '..', '..', 'src', 'cli.ts');
+  const json = async (...args: string[]): Promise<{ code: number; out: unknown }> => {
+    try {
+      const r = await run(process.execPath, [cli, ...args, '--json'], { env });
+      return { code: 0, out: JSON.parse(r.stdout) };
+    } catch (e) {
+      const err = e as { code: number; stdout: string };
+      return { code: err.code, out: JSON.parse(err.stdout) };
+    }
+  };
+  try {
+    const added = await json('keys', 'add', 'phone', '--web-search');
+    assert.equal(added.code, 0);
+    const out = added.out as { schemaVersion: number; key: { name: string; created: string; webSearch: boolean }; secret: string };
+    assert.equal(out.schemaVersion, 1);
+    assert.deepEqual(Object.keys(out).sort(), ['key', 'schemaVersion', 'secret']);
+    assert.deepEqual({ ...out.key, created: undefined }, { name: 'phone', created: undefined, webSearch: true });
+    assert.ok(out.secret.startsWith(KEY_PREFIX));
+
+    const listed = await json('keys', 'list');
+    assert.deepEqual(listed, { code: 0, out: { schemaVersion: 1, keys: [out.key] } });
+    assert.ok(!JSON.stringify(listed.out).includes(hashKey(out.secret)));
+
+    const dup = await json('keys', 'add', 'phone');
+    assert.equal(dup.code, 1);
+    assert.equal((dup.out as { error: { code: string } }).error.code, 'already_exists');
+    assert.equal((await json('keys', 'add', 'Bad Name')).code, 1);
+    assert.equal(((await json('keys', 'add', 'Bad')).out as { error: { code: string } }).error.code, 'invalid_name');
+    assert.equal(((await json('keys', 'revoke', 'laptop')).out as { error: { code: string } }).error.code, 'not_found');
+    const usage = await json('keys', 'remove', 'phone');
+    assert.equal(usage.code, 2);
+    assert.equal((usage.out as { error: { code: string } }).error.code, 'usage');
+    assert.equal(((await json('keys', 'list', '--unknown')).out as { error: { code: string } }).error.code, 'usage');
+
+    assert.deepEqual(await json('keys', 'revoke', 'phone'), { code: 0, out: { schemaVersion: 1, revoked: 'phone' } });
+    assert.deepEqual(await json('keys', 'list'), { code: 0, out: { schemaVersion: 1, keys: [] } });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});

@@ -5,7 +5,7 @@
 
 import { mkdir } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
-import { readKeyFile } from './auth/keys.ts';
+import { fileKeySource } from './auth/key-source.ts';
 import { ClaudeCliBackend } from './backends/claude-cli/backend.ts';
 import { KEYS_PATH, loadConfig } from './config.ts';
 import { createApp } from './http/app.ts';
@@ -16,7 +16,8 @@ const HOST = '127.0.0.1';
 
 async function main(): Promise<void> {
   const config = await loadConfig();
-  const keys = await readKeyFile(KEYS_PATH);
+  // キーのファイルの変更は、リクエストのたびに確かめて反映する（設計書9章）
+  const keys = await fileKeySource(KEYS_PATH, stdoutLogger);
   await mkdir(config.claudeCli.workdir, { recursive: true, mode: 0o700 });
 
   const backend = new ClaudeCliBackend({

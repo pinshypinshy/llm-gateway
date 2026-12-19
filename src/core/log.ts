@@ -39,6 +39,12 @@ export interface LifecycleLog {
   readonly port?: number;
 }
 
-export type LogEntry = RequestLog | WarningLog | LifecycleLog;
+/** キーのファイルを読み直した。キーの名前は書かない */
+export interface KeysLog {
+  readonly event: 'keys_reloaded';
+  readonly keyCount: number;
+}
+
+export type LogEntry = RequestLog | WarningLog | LifecycleLog | KeysLog;
 
 export type Logger = (entry: LogEntry) => void;

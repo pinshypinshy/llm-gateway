@@ -1,7 +1,7 @@
 // HTTP の窓口（設計書3章・9章・10章）。
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { KeyRecord } from '../auth/keys.ts';
+import type { KeySource } from '../auth/key-source.ts';
 import { FailureLimiter } from '../auth/failure-limiter.ts';
 import { Owner, type AuthFailure } from '../auth/owner.ts';
 import type { Config } from '../config.ts';
@@ -21,7 +21,8 @@ const DEFAULT_PING_INTERVAL_MS = 15_000;
 
 export interface AppDeps {
   readonly config: Pick<Config, 'limits' | 'auth' | 'models'>;
-  readonly keys: readonly KeyRecord[];
+  /** リクエストのたびに呼ぶ。キーのファイルの変更は、これを通して反映される */
+  readonly keys: KeySource;
   readonly backend: Backend<Owner>;
   readonly logger: Logger;
   readonly pingIntervalMs?: number;
@@ -63,7 +64,7 @@ export function createApp(deps: AppDeps): App {
 
     const log: { -readonly [K in keyof RequestLog]?: RequestLog[K] } = { event: 'request', path };
     try {
-      const owner = authenticate(req, listener);
+      const owner = await authenticate(req, listener);
       log.keyName = owner.keyName;
 
       if (req.method === 'GET' && path === '/v1/models') {
@@ -94,12 +95,12 @@ export function createApp(deps: AppDeps): App {
     }
   }
 
-  function authenticate(req: IncomingMessage, listener: Listener): Owner {
+  async function authenticate(req: IncomingMessage, listener: Listener): Promise<Owner> {
     const client = clientId(req, listener);
     if (failures.isBlocked(client)) {
       throw new ApiError(429, 'rate_limit_error', 'Too many authentication failures.', Math.ceil(deps.config.auth.failureWindowMs / 1000));
     }
-    const result = Owner.authenticate(presentedKey(req), deps.keys);
+    const result = Owner.authenticate(presentedKey(req), await deps.keys());
     if (result.ok) return result.owner;
     failures.recordFailure(client);
     throw new ApiError(401, 'authentication_error', AUTH_MESSAGES[result.reason]);

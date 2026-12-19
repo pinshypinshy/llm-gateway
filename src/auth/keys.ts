@@ -12,6 +12,18 @@ export const KEY_PREFIX = 'lgw-';
 /** キーの名前。記録に残すので、短い英数字とハイフンに限る */
 export const KEY_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
+/** 発行・失効を断った理由。`keys … --json` の出力で、呼び出し元（管理画面）が見分けるのに使う */
+export type KeyErrorCode = 'invalid_name' | 'already_exists' | 'not_found';
+
+export class KeyError extends Error {
+  readonly code: KeyErrorCode;
+  constructor(code: KeyErrorCode, message: string) {
+    super(message);
+    this.name = 'KeyError';
+    this.code = code;
+  }
+}
+
 export interface KeyRecord {
   readonly name: string;
   /** キーの SHA-256（16進数） */
@@ -93,9 +105,9 @@ export function addKey(
   options: { readonly webSearch: boolean; readonly now?: Date },
 ): { records: KeyRecord[]; key: string } {
   if (!KEY_NAME_PATTERN.test(name)) {
-    throw new Error('key name must be 1-32 characters of a-z, 0-9 and "-", starting with a letter or digit');
+    throw new KeyError('invalid_name', 'key name must be 1-32 characters of a-z, 0-9 and "-", starting with a letter or digit');
   }
-  if (records.some((r) => r.name === name)) throw new Error(`key "${name}" already exists`);
+  if (records.some((r) => r.name === name)) throw new KeyError('already_exists', `key "${name}" already exists`);
   const key = generateKey();
   const record: KeyRecord = {
     name,
@@ -107,6 +119,6 @@ export function addKey(
 }
 
 export function revokeKey(records: readonly KeyRecord[], name: string): KeyRecord[] {
-  if (!records.some((r) => r.name === name)) throw new Error(`key "${name}" does not exist`);
+  if (!records.some((r) => r.name === name)) throw new KeyError('not_found', `key "${name}" does not exist`);
   return records.filter((r) => r.name !== name);
 }

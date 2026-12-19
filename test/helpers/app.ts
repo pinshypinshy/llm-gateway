@@ -2,6 +2,7 @@
 
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { staticKeySource } from '../../src/auth/key-source.ts';
 import { addKey, type KeyRecord } from '../../src/auth/keys.ts';
 import type { Owner } from '../../src/auth/owner.ts';
 import type { Config } from '../../src/config.ts';
@@ -38,7 +39,7 @@ export async function startTestApp(options: {
   const logs: LogEntry[] = [];
   const app = createApp({
     config: { ...TEST_CONFIG, ...options.config },
-    keys: options.keys,
+    keys: staticKeySource(options.keys),
     backend: options.backend,
     logger: (e) => logs.push(e),
     ...(options.pingIntervalMs === undefined ? {} : { pingIntervalMs: options.pingIntervalMs }),
