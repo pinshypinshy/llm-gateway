@@ -16,7 +16,8 @@ export class BackendError extends Error {
 
   /**
    * `message` はサーバーの記録用。内部のパスなどを含みうるので、クライアントには返さない。
-   * 会話の中身は入れない。
+   * ただし `invalid_request` のときだけは、何が受け付けられなかったかを伝えるため、クライアントに返す。
+   * そのため `invalid_request` の文には、内部の情報を入れない。どの種類でも、会話の中身は入れない。
    */
   constructor(kind: BackendErrorKind, message: string, options?: ErrorOptions) {
     super(message, options);

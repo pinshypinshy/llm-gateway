@@ -10,6 +10,7 @@ import {
 import type { MessageParam } from '@anthropic-ai/sdk/resources';
 import { randomUUID } from 'node:crypto';
 import { BackendError } from '../../core/errors.ts';
+import type { Logger } from '../../core/log.ts';
 import type { ChatRequest, StreamEvent, ToolResult, Turn } from '../../core/types.ts';
 import { buildOptions } from './options.ts';
 import { buildTranscript, normalizeHistory, transcriptStore } from './transcript.ts';
@@ -18,6 +19,7 @@ import type { Upstream } from './upstream.ts';
 export interface TurnContext {
   readonly upstream: Upstream;
   readonly cwd: string;
+  readonly logger?: Logger;
 }
 
 export function startClaudeCliTurn(request: ChatRequest, ctx: TurnContext): Turn {
@@ -30,7 +32,7 @@ export function startClaudeCliTurn(request: ChatRequest, ctx: TurnContext): Turn
   }
   const q = query({ prompt: once(input), options });
   return {
-    events: run(q, ctx.cwd, abortController.signal),
+    events: run(q, ctx, abortController.signal),
     submitToolResult(_result: ToolResult): void {
       throw new BackendError('internal', 'tool results are not supported until stage 2');
     },
@@ -73,7 +75,7 @@ async function* once<T>(value: T): AsyncIterable<T> {
   yield value;
 }
 
-async function* run(q: Query, cwd: string, signal: AbortSignal): AsyncGenerator<StreamEvent> {
+async function* run(q: Query, ctx: TurnContext, signal: AbortSignal): AsyncGenerator<StreamEvent> {
   let sessionId: string | undefined;
   let sawStop = false;
   let result: SDKResultMessage | undefined;
@@ -97,7 +99,7 @@ async function* run(q: Query, cwd: string, signal: AbortSignal): AsyncGenerator<
     }
   } finally {
     q.close();
-    if (sessionId !== undefined) await removeTranscript(sessionId, cwd);
+    if (sessionId !== undefined) await removeTranscript(sessionId, ctx);
   }
 
   if (signal.aborted) throw new BackendError('internal', 'turn aborted');
@@ -107,12 +109,12 @@ async function* run(q: Query, cwd: string, signal: AbortSignal): AsyncGenerator<
 }
 
 /** CLI が書いた、このターンの記録だけを消す（設計書10章） */
-async function removeTranscript(sessionId: string, cwd: string): Promise<void> {
+async function removeTranscript(sessionId: string, ctx: TurnContext): Promise<void> {
   try {
-    await deleteSession(sessionId, { dir: cwd });
+    await deleteSession(sessionId, { dir: ctx.cwd });
   } catch {
-    // CLI が記録を書く前に失敗した場合は、消すものがない。
-    // 消せなかったことの記録は、記録の仕組みを作る区切り5で足す
+    // CLI が記録を書く前に失敗した場合も、ここに来る（消すものがない）
+    ctx.logger?.({ event: 'warning', code: 'transcript_delete_failed' });
   }
 }
 

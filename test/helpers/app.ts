@@ -1,0 +1,91 @@
+// HTTP の窓口を、空いているポートで立てるテスト用の補助。
+
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { addKey, type KeyRecord } from '../../src/auth/keys.ts';
+import type { Owner } from '../../src/auth/owner.ts';
+import type { Config } from '../../src/config.ts';
+import type { LogEntry } from '../../src/core/log.ts';
+import type { Backend } from '../../src/core/types.ts';
+import { createApp } from '../../src/http/app.ts';
+
+export interface TestApp {
+  readonly directUrl: string;
+  readonly tunnelUrl: string;
+  readonly logs: LogEntry[];
+  close(): Promise<void>;
+}
+
+export const TEST_CONFIG: Pick<Config, 'limits' | 'auth' | 'models'> = {
+  limits: { maxTurns: 4, maxBodyBytes: 1024 * 1024, toolWaitMs: 60_000 },
+  auth: { maxFailures: 3, failureWindowMs: 60_000 },
+  models: [{ id: 'claude-example', backend: 'claude-cli', model: 'claude-mock-1' }],
+};
+
+/** Web 検索を許可したキーと、許可していないキー */
+export function testKeys(): { records: KeyRecord[]; searchKey: string; plainKey: string } {
+  const a = addKey([], 'search', { webSearch: true });
+  const b = addKey(a.records, 'plain', { webSearch: false });
+  return { records: b.records, searchKey: a.key, plainKey: b.key };
+}
+
+export async function startTestApp(options: {
+  backend: Backend<Owner>;
+  keys: readonly KeyRecord[];
+  config?: Partial<Pick<Config, 'limits' | 'auth' | 'models'>>;
+  pingIntervalMs?: number;
+}): Promise<TestApp> {
+  const logs: LogEntry[] = [];
+  const app = createApp({
+    config: { ...TEST_CONFIG, ...options.config },
+    keys: options.keys,
+    backend: options.backend,
+    logger: (e) => logs.push(e),
+    ...(options.pingIntervalMs === undefined ? {} : { pingIntervalMs: options.pingIntervalMs }),
+  });
+  const direct = await listen(createServer(app.handler('direct')));
+  const tunnel = await listen(createServer(app.handler('tunnel')));
+  return {
+    directUrl: direct.url,
+    tunnelUrl: tunnel.url,
+    logs,
+    async close() {
+      await Promise.all([direct, tunnel].map(({ server }) => {
+        server.closeAllConnections();
+        return new Promise<void>((resolve) => server.close(() => resolve()));
+      }));
+    },
+  };
+}
+
+async function listen(server: Server): Promise<{ server: Server; url: string }> {
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
+
+export interface SseEvent {
+  readonly event: string;
+  readonly data: unknown;
+}
+
+/** SSE の本文を、イベントの並びにする */
+export function parseSse(text: string): SseEvent[] {
+  return text
+    .split('\n\n')
+    .filter((chunk) => chunk.trim() !== '')
+    .map((chunk) => {
+      const lines = chunk.split('\n');
+      const event = lines.find((l) => l.startsWith('event: '))?.slice(7) ?? '';
+      const data = lines.find((l) => l.startsWith('data: '))?.slice(6) ?? 'null';
+      return { event, data: JSON.parse(data) as unknown };
+    });
+}
+
+/** SSE のイベントから、答えの文を取り出す */
+export function textOf(events: readonly SseEvent[]): string {
+  return events
+    .map((e) => e.data as { type?: string; delta?: { type?: string; text?: string } })
+    .filter((d) => d.type === 'content_block_delta' && d.delta?.type === 'text_delta')
+    .map((d) => d.delta?.text ?? '')
+    .join('');
+}
