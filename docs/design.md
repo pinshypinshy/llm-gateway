@@ -356,6 +356,10 @@ interface Backend<C extends Caller> {
 - 公式の文書に書かれた制限
   - 経由している間は、クライアントの Remote Control が使えない（`ANTHROPIC_BASE_URL` が Anthropic 以外を指すときや、`apiKeyHelper` があるとき）
   - デスクトップアプリは `settings.json` の接続先を読まない
+- 試して分かった制限（2026-12-19、Claude Code 2.1.349。`--settings` で同じ項目を渡して、経由しない場合と比べた）
+  - claude.ai のアカウントに登録したスキル（`anthropic-skills:` で始まるもの）が読み込まれない
+  - claude.ai のコネクタ（Notion などの MCP）が読み込まれない。起動時に「claude.ai connectors are disabled because ANTHROPIC_API_KEY or another auth source is set」と表示される
+  - 手元のファイルにあるもの（`CLAUDE.md`、`~/.claude/skills/`、プラグインのスキル）は読み込まれる
   - VS Code の拡張機能に効くかは、文書の間で書き方が食い違っており、確かめていない（12章「未確認」）
 
 ## 11. リポジトリの構成とテスト
