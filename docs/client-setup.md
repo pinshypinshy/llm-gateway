@@ -1,37 +1,54 @@
 # クライアントの Claude Code をつなぐ
 
-クライアントの Mac の Claude Code を、llm-gateway を経由させたり、直接の接続に戻したりする手順。設計の理由は `docs/design.md` の10章「クライアントの Claude Code の設定」にある。
+クライアントの Claude Code を、llm-gateway を経由させたり、直接の接続に戻したりする手順。設計の理由は `docs/design.md` の10章「クライアントの Claude Code の設定」「クライアントのセットアップ」にある。
 
 以下の `https://llm.example.com` は例。実際のサーバーの URL に置き換える。
 
-## 1. 準備（最初の1回だけ）
+## 1. サーバーでキーを発行する
 
-1. サーバーでキーを発行する（`node src/cli.ts keys add <名前>`）。動いているサーバーは、起動し直さずに新しいキーを使えるようになる。キーのファイルを、クライアントの `~/.config/llm-gateway/` に置く。置くキーのファイルは1つだけにする
-   ```
-   mkdir -p ~/.config/llm-gateway
-   chmod 600 ~/.config/llm-gateway/<名前>.key
-   ```
-2. このリポジトリの `client/llm-gateway` を、クライアントの PATH の通ったフォルダ（例：`~/.local/bin`）にコピーし、実行できるようにする
-   ```
-   chmod +x ~/.local/bin/llm-gateway
-   ```
+管理画面（server-console）の LLM の画面か、サーバーのコマンド（`node src/cli.ts keys add <名前>`）で、そのマシン用のキーを発行する。動いているサーバーは、起動し直さずに新しいキーを使えるようになる。
 
-## 2. 切り替える
+## 2. クライアントで1行を実行する
+
+Mac（ターミナル）：
 
 ```
-llm-gateway on https://llm.example.com   # 経由にする（URL は初回だけ。2回目からは llm-gateway on）
-llm-gateway off                          # 直接の接続に戻す
-llm-gateway status                       # 今どちらかを表示する
+curl -fsSL https://llm.example.com/install | sh
+```
+
+Windows（PowerShell）：
+
+```
+irm https://llm.example.com/install.ps1 | iex
+```
+
+キーを聞かれたら、発行したキーを貼り付ける（画面には出ない）。終わったら、新しいターミナルを開いて `claude` を起動する。
+
+スクリプトがすること：
+
+1. Claude Code が入っていなければ、公式のインストーラで入れ、`~/.local/bin` を PATH に足す
+2. キーをサーバーで確かめ、`~/.config/llm-gateway/gateway.key` に保存する。前のキーのファイルは `.key.bak-<日時>` に名前を変えて残す
+3. 切り替えのコマンド `llm-gateway` を置き、経由する設定にする
+
+キーを入れ替えるときや、切り替えのコマンドを新しくするときも、同じ1行を実行する。
+
+## 3. 切り替える
+
+```
+llm-gateway off      # 直接の接続に戻す
+llm-gateway on       # 経由にする
+llm-gateway status   # 今どちらかを表示する
 ```
 
 - 切り替えたら、Claude Code を起動し直す（動いているセッションには効かない）
-- 書き換えるのは `~/.claude/settings.json` のうち、llm-gateway のための項目だけ。`off` で、`on` の前の状態に戻る
+- 書き換えるのは `~/.claude/settings.json`（Windows は `%USERPROFILE%\.claude\settings.json`）のうち、llm-gateway のための項目だけ。`off` で、最初に `on` した前の状態に戻る
 - 手元のファイルを書き換えるだけなので、サーバーが止まっていても `off` で戻せる
 
-## 3. 経由している間の注意
+## 4. 経由している間の注意
 
 - Claude Code の Remote Control は使えない
 - Claude Code の Web 検索（WebSearch）は使えない（禁止の設定を入れる）
 - デスクトップアプリには効かない。ターミナルの `claude` で使う
 - claude.ai のアカウントに登録したスキルと、claude.ai のコネクタ（Notion など）は読み込まれない。手元のファイルにある `CLAUDE.md` やスキル、手元に登録した MCP のサーバー（`claude mcp add`）は使える
-- 利用量は、サーバーのログインの枠から使われる。クライアントのログインは、`off` にすればそのまま使える
+- 利用量は、サーバーのログインの枠から使われる。クライアントにログインがあれば、`off` にすればそのまま使える
+- Windows で Git for Windows が入っていなければ、Claude Code はコマンドを Bash ではなく PowerShell で動かす（公式の文書による）

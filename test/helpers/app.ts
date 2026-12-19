@@ -9,6 +9,7 @@ import type { Config } from '../../src/config.ts';
 import type { LogEntry } from '../../src/core/log.ts';
 import type { Backend } from '../../src/core/types.ts';
 import { createApp } from '../../src/http/app.ts';
+import type { ClientFiles } from '../../src/http/client-files.ts';
 import { UsageLedger } from '../../src/usage/ledger.ts';
 import type { WeeklyReset } from '../../src/usage/windows.ts';
 
@@ -48,6 +49,8 @@ export async function startTestApp(options: {
   config?: Partial<Pick<Config, 'limits' | 'auth' | 'models'>>;
   pingIntervalMs?: number;
   now?: () => Date;
+  /** 配るファイル。立てたあとの URL を埋め込めるよう、あとから中身を足せる Map を渡す */
+  clientFiles?: ClientFiles;
 }): Promise<TestApp> {
   const logs: LogEntry[] = [];
   const usage = new UsageLedger(TEST_WEEKLY_RESET);
@@ -59,6 +62,7 @@ export async function startTestApp(options: {
     backend: options.backend,
     logger: (e) => logs.push(e),
     ...(options.pingIntervalMs === undefined ? {} : { pingIntervalMs: options.pingIntervalMs }),
+    ...(options.clientFiles === undefined ? {} : { clientFiles: options.clientFiles }),
   });
   const direct = await listen(createServer(app.handler('direct')));
   const tunnel = await listen(createServer(app.handler('tunnel')));

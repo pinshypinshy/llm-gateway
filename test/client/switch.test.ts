@@ -1,13 +1,60 @@
-// client/llm-gateway（クライアントの切り替えのコマンド）のテスト。一時的な HOME で動かす。
+// クライアントの切り替えのコマンドのテスト。一時的な HOME で動かす。
+// Mac 用（client/llm-gateway、JXA）と Windows 用（client/llm-gateway.ps1、PowerShell）に、同じ場面を流す。
+// PowerShell は、このマシンに入れた PowerShell 7（pwsh）で動かす。Windows に最初から入っている 5.1 での確認は、
+// 実際の Windows で行う（設計書10章「クライアントのセットアップ」）。pwsh がなければ、PowerShell 版は飛ばす。
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, test } from 'node:test';
+import { afterEach, beforeEach, describe, test } from 'node:test';
 import { promisify } from 'node:util';
 
-const script = join(import.meta.dirname, '../../client/llm-gateway');
+const clientDir = join(import.meta.dirname, '../../client');
+
+/** pwsh の絶対パス。テストでは PATH を絞って動かすので、名前ではなく場所で渡す */
+function findPwsh(): string | null {
+  for (const candidate of [join(homedir(), '.local/bin/pwsh'), '/usr/local/bin/pwsh']) {
+    try {
+      execFileSync(candidate, ['-NoProfile', '-Command', 'exit 0'], { stdio: 'ignore' });
+      return candidate;
+    } catch {
+      // 次を試す
+    }
+  }
+  return null;
+}
+const pwsh = findPwsh();
+
+interface Impl {
+  readonly name: string;
+  readonly skip: string | false;
+  run(home: string, args: readonly string[]): Promise<{ stdout: string }>;
+  /** on のあと settings.json の apiKeyHelper に入る値 */
+  helper(keyFile: string): string;
+}
+
+const impls: readonly Impl[] = [
+  {
+    name: 'Mac（JXA）',
+    skip: false,
+    run: (home, args) =>
+      promisify(execFile)('osascript', ['-l', 'JavaScript', join(clientDir, 'llm-gateway'), ...args], { env: { HOME: home, PATH: '/usr/bin:/bin' } }),
+    helper: (keyFile) => `cat '${keyFile}'`,
+  },
+  {
+    name: 'Windows（PowerShell）',
+    skip: pwsh === null ? 'pwsh が見つからない' : false,
+    run: (home, args) =>
+      promisify(execFile)(pwsh ?? 'pwsh', ['-NoProfile', '-NonInteractive', '-File', join(clientDir, 'llm-gateway.ps1'), ...args], {
+        env: { USERPROFILE: home, HOME: home, PATH: '/usr/bin:/bin' },
+      }),
+    helper: (keyFile) => `powershell -NoProfile -NonInteractive -Command "[IO.File]::ReadAllText('${keyFile}').Trim()"`,
+  },
+];
+
+for (const impl of impls) {
+describe(impl.name, { skip: impl.skip }, () => {
 let home: string;
 
 beforeEach(async () => {
@@ -22,7 +69,7 @@ afterEach(async () => {
 
 async function cli(...args: string[]): Promise<{ ok: boolean; out: string }> {
   try {
-    const { stdout } = await promisify(execFile)('osascript', ['-l', 'JavaScript', script, ...args], { env: { HOME: home, PATH: '/usr/bin:/bin' } });
+    const { stdout } = await impl.run(home, args);
     return { ok: true, out: stdout };
   } catch (e) {
     return { ok: false, out: String((e as { stderr?: unknown }).stderr) };
@@ -47,7 +94,7 @@ test('on で経由の項目を足し、off で元の設定に戻す。ほかの�
     CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: '1',
     CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1',
   });
-  assert.equal(on['apiKeyHelper'], `cat '${join(home, '.config/llm-gateway/example.key')}'`);
+  assert.equal(on['apiKeyHelper'], impl.helper(join(home, '.config/llm-gateway/example.key')));
   assert.deepEqual(on['permissions'], { allow: ['Bash(ls:*)'], deny: ['Read(./secret)', 'WebSearch'] });
   assert.equal(on['model'], 'opus');
   assert.match((await cli('status')).out, /^on: going through https:\/\/llm\.example\.com/);
@@ -72,6 +119,28 @@ test('もともと無い項目は off で消し、空になった入れ物も消
   assert.deepEqual(await settings(), { permissions: { deny: ['WebSearch'] } });
 });
 
+test('深い入れ子・日本語・要素が1つの配列・数値と真偽値も、on と off でそのまま残る', async () => {
+  const original = {
+    hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo 確認', timeout: 30 }] }] },
+    statusLine: { type: 'command', command: 'echo "<状態>" & more', padding: 0 },
+    includeCoAuthoredBy: false,
+    permissions: { allow: ['Read'] },
+    a: { b: { c: { d: { e: { f: [1, [2, [3]]] } } } } },
+  };
+  await writeFile(settingsPath(), JSON.stringify(original));
+  assert.equal((await cli('on', 'https://llm.example.com')).ok, true);
+  assert.deepEqual((await settings())['hooks'], original.hooks);
+  assert.equal((await cli('off')).ok, true);
+  assert.deepEqual(await settings(), original);
+});
+
+test('Claude Code を一度も起動していない（設定のフォルダがない）ときも on ができる', async () => {
+  await rm(join(home, '.claude'), { recursive: true });
+  const r = await cli('on', 'https://llm.example.com');
+  assert.equal(r.ok, true, r.out);
+  assert.equal((await settings())['env'] !== undefined, true);
+});
+
 test('settings.json がなくても on と off ができる', async () => {
   await cli('on', 'https://llm.example.com');
   assert.equal((await settings())['apiKeyHelper'] !== undefined, true);
@@ -93,8 +162,10 @@ test('URL を知らない、キーのファイルが1つでない、settings.jso
   assert.equal((await cli('on', 'not a url')).ok, false);
 });
 
-test('知らないサブコマンドには、osascript のエラーの形ではなく、使い方だけを標準エラー出力に書いて終了コード 1 で終わる', async () => {
+test('知らないサブコマンドには、実行環境のエラーの形ではなく、使い方だけを標準エラー出力に書いて終了コード 1 で終わる', async () => {
   const typo = await cli('satus');
   assert.equal(typo.ok, false);
   assert.equal(typo.out, 'llm-gateway: usage: llm-gateway on [URL] | off | status\n');
 });
+});
+}

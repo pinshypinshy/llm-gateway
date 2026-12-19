@@ -54,6 +54,11 @@ output = 25
   });
 });
 
+test('セットアップ用スクリプトに埋め込む URL は省略でき、書けば読める', () => {
+  assert.deepEqual(parseConfig(minimal).client, {});
+  assert.deepEqual(parseConfig(minimal + '[client]\npublic_url = "https://llm.example.com:8443"\n').client, { publicUrl: 'https://llm.example.com:8443' });
+});
+
 test('省略した上限には初期値が入る', () => {
   const c = parseConfig(minimal);
   assert.deepEqual(c.limits, { maxTurns: 4, maxBodyBytes: 32 * 1024 * 1024, toolWaitMs: 60 * 60_000 });
@@ -71,6 +76,9 @@ test('誤った設定を拒否する', () => {
     '使用量の設定がない': minimal.replace(/\[usage\][^[]*/, ''),
     '週の区切りの書き方が違う': minimal.replace('weekly_reset = "wed 09:00"', 'weekly_reset = "Wednesday 9:00"'),
     '時差の書き方が違う': minimal.replace('utc_offset = "+09:00"', 'utc_offset = "JST"'),
+    '配る URL が http': minimal + '[client]\npublic_url = "http://llm.example.com"\n',
+    '配る URL にパスがある': minimal + '[client]\npublic_url = "https://llm.example.com/x"\n',
+    '配る URL に引用符': minimal + `[client]\npublic_url = "https://llm.example.com'"\n`,
   };
   for (const [name, text] of Object.entries(cases)) assert.throws(() => parseConfig(text), name);
 });

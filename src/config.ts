@@ -75,6 +75,19 @@ const ConfigSchema = z
       /** 使用量の帳簿 */
       file: z.string().min(1).default('~/.local/state/llm-gateway/usage.json'),
     }),
+    client: z
+      .strictObject({
+        /**
+         * クライアントのセットアップ用スクリプトに埋め込む、このサーバーの URL（設計書10章「クライアントのセットアップ」）。
+         * 要求のヘッダーから作らないのは、偽ったヘッダーで別の接続先を埋め込ませないため。
+         * スクリプトに文字列として埋め込むので、引用符などが入りえない形（https、ホスト名、ポート）に限る
+         */
+        public_url: z
+          .string()
+          .regex(/^https:\/\/[a-z0-9.-]+(:[0-9]{1,5})?$/, 'https://<host>[:port] (no path, no trailing slash)')
+          .optional(),
+      })
+      .prefault({}),
     admin: z
       .strictObject({
         /** 管理の窓口の Unix ドメインソケット（設計書9章「管理画面からの操作」） */
@@ -115,6 +128,8 @@ export interface Config {
   readonly models: readonly ModelRoute[];
   readonly usage: { readonly weeklyReset: WeeklyReset; readonly file: string };
   readonly admin: { readonly socket: string };
+  /** 省略すると、セットアップ用スクリプトを配らない */
+  readonly client: { readonly publicUrl?: string };
 }
 
 export function parseConfig(text: string): Config {
@@ -144,6 +159,7 @@ export function parseConfig(text: string): Config {
       file: expandHome(c.usage.file),
     },
     admin: { socket: expandHome(c.admin.socket) },
+    client: c.client.public_url === undefined ? {} : { publicUrl: c.client.public_url },
   };
 }
 

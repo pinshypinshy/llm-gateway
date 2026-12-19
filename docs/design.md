@@ -407,7 +407,11 @@ interface Backend<C extends Caller> {
 - 普段は常に llm-gateway を経由させ、コマンドでいつでも直接の接続に切り替えられるようにする
 - 経由する設定は、クライアントの `~/.claude/settings.json` の `env` に書く。シェルの外から起動した場合（IDE の拡張機能など）にも効くようにするため
 - 切り替えのコマンド（`on`・`off`・`status`）は、この `env` のうち llm-gateway のための項目だけを足したり消したりし、ほかの設定には触れない。サーバーが止まっていても直接の接続に戻せるよう、手元のファイルだけを書き換える
-- コマンドは `client/llm-gateway`。macOS に最初から入っている JavaScript for Automation（`osascript -l JavaScript`）で動かし、クライアントに何も入れずに済むようにする。使い方は `docs/client-setup.md`
+- コマンドは、Mac 用が `client/llm-gateway`、Windows 用が `client/llm-gateway.ps1`。どちらも OS に最初から入っているもの（Mac は JavaScript for Automation（`osascript -l JavaScript`）、Windows は Windows PowerShell 5.1）で動かし、クライアントに何も入れずに済むようにする。使い方は `docs/client-setup.md`
+- 同じ動きを2つの言語で書くので、食い違わないよう、`test/client/switch.test.ts` で同じ場面を両方に流す。PowerShell 版は、このサーバーに入れた PowerShell 7（`~/.local/bin/pwsh`、公式のバイナリ）で動かす。Windows の 5.1 とは細かい挙動が違うので、5.1 にもある機能だけで書き、最後は実際の Windows で確かめる
+  - ファイルは ASCII だけで書く（5.1 は BOM のない `.ps1` をシステムの文字コードで読む。テストで確かめる）
+  - `settings.json` は .NET の関数で BOM なしの UTF-8 で書く（5.1 の `Set-Content` は BOM を付ける）。`ConvertTo-Json` には `-Depth` を付ける（既定の2では深い設定が切られる）。5.1 で配列が `{"value":…,"Count":…}` と書かれる問題を避けるため、始めに `Remove-TypeData System.Array` をする
+  - PowerShell 7 の `ConvertFrom-Json` は日付の形の文字列を日時に変えるが、5.1 は変えない。本番は 5.1 なので、テストに日付の形の値は入れていない
 - 書く項目（Claude Code の公式の文書で確かめた。2026-12-19）
   - `env.ANTHROPIC_BASE_URL`：サーバーの URL
   - `apiKeyHelper`：キーのファイルを読むコマンド（`cat <ファイル>`）。キーを `settings.json` に書かずに済む。Claude Code は、出力を `Authorization` と `x-api-key` の両方で送る。設定している間は、クライアントのログイン（定額プラン）の代わりにこのキーが使われる
@@ -416,6 +420,29 @@ interface Backend<C extends Caller> {
   - `permissions.deny` に `WebSearch`：Claude Code の Web 検索は Anthropic 側で動くツールを使い、サーバーでは使えないため（7章）
 - キーのファイルは、クライアントの `~/.config/llm-gateway/` にただ1つ置く。URL は初回の `on` で `~/.config/llm-gateway/url` に覚える
 - `on` の前の値は `~/.config/llm-gateway/client-state.json` に取っておき、`off` で元に戻す。もともと無かった項目は消し、もともと禁止していた `WebSearch` は残す
+- Windows の `apiKeyHelper` は `powershell -NoProfile -NonInteractive -Command "[IO.File]::ReadAllText('<キーのファイル>').Trim()"`。公式の文書は、Windows では実行ファイルか PowerShell の呼び出しにできるとし、例に `powershell -NoProfile -File …` を挙げている。どのシェルで動かすかは書かれていないので、cmd・PowerShell・Git Bash のどれで解釈されても崩れない形にした。実際の Windows で動くかは未確認（12章）
+
+### クライアントのセットアップ
+
+使う人が打つのは、1行だけにする。
+
+- Mac：`curl -fsSL https://<サーバー>/install | sh`
+- Windows（PowerShell）：`irm https://<サーバー>/install.ps1 | iex`
+
+スクリプト（`client/install.sh`・`client/install.ps1`）がすること：
+
+1. Claude Code がなければ、公式のインストーラで入れる（Mac は `curl -fsSL https://claude.ai/install.sh | bash`、Windows は `irm https://claude.ai/install.ps1 | iex`。公式の文書で確かめた）。公式のインストーラは PATH を変えないので、`~/.local/bin`（Windows は `%USERPROFILE%\.local\bin`）を PATH に足す（Mac はシェルの設定ファイル、Windows は利用者の環境変数）
+2. キーを聞く。打った文字は画面に出さない。サーバーの `GET /v1/models` で確かめ、断られたらもう一度聞く
+3. キーを `~/.config/llm-gateway/gateway.key` に保存する（Mac はフォルダ 0700、ファイル 0600）。ほかの `.key` は `.key.bak-<日時>` に名前を変えて退ける（切り替えのコマンドは、ただ1つの `.key` を使うため）
+4. 切り替えのコマンドをサーバーから取って置き、`on` を実行する
+
+- 何度動かしても同じ結果になる。キーの入れ替えやコマンドの更新にも使う。`off` で戻る先は、最初に `on` した前の状態のまま
+- 配るのは llm-gateway 自身（`src/http/client-files.ts`）。`GET /install`・`/install.ps1`・`/client/llm-gateway`・`/client/llm-gateway.ps1` を、キーなしで返す。中身は起動時に `client/` から読む
+  - スクリプトに埋め込む接続先は、設定の `[client]` の `public_url`。要求のヘッダー（`Host`）から作らないのは、偽ったヘッダーで別の接続先を埋め込ませないため。スクリプトに文字列として埋め込むので、`https://<ホスト>[:ポート]` の形だけを受け付ける。省略すると配らない
+  - スクリプトには秘密の情報が入らないので、公開してよい。`curl … | sh` は配る側を信じる形で、HTTPS で自分のドメインから配ることで受け入れる
+- Mac 用（`install.sh`）は、パイプで渡されて動くので、問いは `/dev/tty` から読む。キーは `curl` の引数ではなく標準入力で渡す（ほかのプロセスから見えないように）。画面に出さない設定は、問いを出す前にする（すぐに打たれた文字が出ないように。テストで見つけた）
+- Windows 用（`install.ps1`）は、利用者の PowerShell の中で `iex` として動くので、`exit` を使わない（利用者の窓を閉じてしまう。テストで構文を調べて確かめる）。公式のインストーラは別の PowerShell で動かす。切り替えのコマンドは `.ps1` を PATH の外に置き、PATH には `.cmd` を置く（PowerShell は同じ名前なら `.ps1` を先に選び、初期設定の実行ポリシーがスクリプトを止めるため）。`.cmd` が `-ExecutionPolicy Bypass` で `.ps1` を起動する
+- 一度も Claude Code を起動していないマシンでは、設定のフォルダ（`~/.claude`）がまだない。切り替えのコマンドは、なければ作る（テストで見つけた）
 - 公式の文書に書かれた制限
   - 経由している間は、クライアントの Remote Control が使えない（`ANTHROPIC_BASE_URL` が Anthropic 以外を指すときや、`apiKeyHelper` があるとき）
   - デスクトップアプリは `settings.json` の接続先を読まない
@@ -442,6 +469,7 @@ src/
 test/
   mock-anthropic/      台本どおりに返す、模擬の Messages API
   e2e/                 本物の claude をクライアント役にして、端から端まで通す
+client/                クライアントのセットアップ用スクリプトと切り替えのコマンド（Mac 用と Windows 用）
 spike/stage0/          段階0の検証スクリプト（本番のコードではない）
 docs/design.md
 CLAUDE.md              Claude Code 向けの作業の進め方
@@ -462,6 +490,7 @@ config.example.toml    架空の値で書いた例
   - モデル名の対応表：`[[models]]` ごとに、外に見せる名前、裏側、裏側での実際のモデル、料金表（`price`、必要なら `long_context`）
   - 使用量：1週間の枠が戻る曜日・時刻と時差、帳簿の場所（9章「使用量と上限」）
   - 管理の窓口のソケットの場所（9章「管理画面からの操作」）
+  - セットアップ用スクリプトに埋め込む公開の URL（10章「クライアントのセットアップ」）
 - Web 検索を許可するかと使用量の上限は、設定ではなくキーのファイルでキーごとに決める（9章）
 
 ### 模擬の API への接続
@@ -604,6 +633,13 @@ CLI を模擬の API につなぐには、`ANTHROPIC_BASE_URL` とダミーの�
 | キャッシュへの書き込みの内訳 | `message_start` の `usage` に `cache_creation`（`ephemeral_5m_input_tokens`・`ephemeral_1h_input_tokens`）が入っていた。CLI が頼んだ書き込みは、すべて1時間だった（851トークン）。`message_delta` の `usage` には内訳がなく、`iterations` の中にだけあった |
 | 処理の場所 | `inference_geo` は `global` で、料金のページの標準の料金が当てはまる |
 
+### 確認済み（2026-12-20、macOS x64、クライアントは Claude Code 2.1.353、セットアップ用スクリプト）
+
+| 項目 | 結果 |
+|---|---|
+| 配る経路 | インターネット側から、`/install`・`/install.ps1`・`/client/llm-gateway`・`/client/llm-gateway.ps1` がキーなしで 200 を返し、スクリプトに設定の `public_url` が埋め込まれていた |
+| 一度もログインしていないマシンでの初回 | 空の HOME で、配った `install.sh` を疑似端末の中で動かし、キーを入れて終わった。そのまま `claude` を起動すると、テーマの選択 → 注意書き → フォルダを信頼するか → 入力欄、の順で、ログインの画面は出なかった。下の表示は「API Usage Billing」。短い質問に、llm-gateway を経由して答えた（サーバーの記録に、試しに発行したキーの名前で `/v1/models` と `/v1/messages` が残った） |
+
 ### 未確認
 
 | 項目 | 段階 | 問題があった場合 |
@@ -614,6 +650,7 @@ CLI を模擬の API につなぐには、`ANTHROPIC_BASE_URL` とダミーの�
 | `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` の公式の説明（SDK の型の説明にだけある） | 2 | SDK を更新するときに、ツールの結果で終わる履歴のテストで確かめる |
 | クライアントの `settings.json` の接続先が、VS Code の拡張機能にも効くか（設定の文書は「同じファイルを読む」、ゲートウェイの文書は拡張機能の設定を使うと書いている） | 2 | 拡張機能の設定の手順を足す |
 | 本物の Claude Code が送る履歴が、6章の控えと一致するか | 2 | 一致しない部分を調べ、比べる前にそろえる処理を足す |
+| Windows（PowerShell 5.1）で、セットアップ用スクリプトと切り替えのコマンドが動くか。Windows の `apiKeyHelper` の形（10章）でキーが渡るか | 2 | 直して、実際の Windows で確かめ直す |
 
 
 ### 未決定
@@ -647,6 +684,9 @@ CLI を模擬の API につなぐには、`ANTHROPIC_BASE_URL` とダミーの�
 | llm-gateway に管理用の TCP の API を足す | Tunnel で外に出ているサーバーに、管理の入口が増える。Unix ドメインソケットで開く（9章「管理画面からの操作」） |
 | 管理画面（server-console）が llm-gateway のコマンドを起動する | コマンドが server-console の子プロセスになり、画面収録の許可が届く（9章「管理画面からの操作」） |
 | キーのファイルの変更を、サーバーの再起動で反映する | 動いているターンが切れる（9章「キー」） |
+| セットアップ用スクリプトを GitHub や Gitea に置く | GitHub のリポジトリは非公開で取れない。Gitea でも置き場所が増え、接続先の URL を使う人に入れさせることになる（10章「クライアントのセットアップ」） |
+| 普段の `claude` には触れず、経由するときだけ別のコマンド（`claude --settings …`）で起動する | ログインしていないマシンでは、初回にログインを求められるおそれがある（文書に書かれておらず、未確認）。経由を普段にしたいという使い方にも合わない（10章「クライアントのセットアップ」） |
+| 切り替えのコマンドを、Mac と Windows の両方で動く1つの言語（PowerShell 7 など）で書く | クライアントに入れるものが増える。OS に最初から入っているもので動かす方針を優先し、食い違いはテストで防ぐ（10章「クライアントのセットアップ」） |
 
 ## 15. 参考
 

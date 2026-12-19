@@ -9,6 +9,7 @@ import { BackendError } from '../core/errors.ts';
 import { TurnPool, type ActiveTurn } from '../core/turn-pool.ts';
 import type { Backend, ChatRequest, StreamEvent } from '../core/types.ts';
 import { MessageAccumulator } from './accumulate.ts';
+import type { ClientFiles } from './client-files.ts';
 import { clientId, presentedKey, type Listener } from './auth.ts';
 import { ApiError, fromBackendError, internalError } from './errors.ts';
 import { UsageCollector, type Logger, type RequestLog } from './log.ts';
@@ -28,6 +29,8 @@ export interface AppDeps {
   readonly logger: Logger;
   /** キーごとの使用量と上限（設計書9章「使用量と上限」）。省略できないので、上限を確かめない窓口は作れない */
   readonly usage: Pick<UsageLedger, 'admit' | 'record'>;
+  /** キーなしで配るセットアップ用のファイル（パス → 中身）。設定に public_url がなければ省略 */
+  readonly clientFiles?: ClientFiles;
   readonly pingIntervalMs?: number;
   /** テストで時刻を決めるため */
   readonly now?: () => Date;
@@ -65,6 +68,13 @@ export function createApp(deps: AppDeps): App {
     // クエリ文字列（?beta=true など）は見ない（設計書3章）
     if (req.method === 'GET' && path === '/healthz') {
       sendJson(res, 200, { status: 'ok' });
+      return;
+    }
+    const clientFile = req.method === 'GET' ? deps.clientFiles?.get(path) : undefined;
+    if (clientFile !== undefined) {
+      // セットアップ用のスクリプト。キーなしで返す（設計書10章「クライアントのセットアップ」）
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-cache' });
+      res.end(clientFile);
       return;
     }
 

@@ -56,6 +56,7 @@ npm run typecheck
 | `[claude_cli]` | CLI の作業フォルダ（サーバー専用の空フォルダ） |
 | `[usage]` | 1週間の枠が戻る曜日と時刻（`weekly_reset`）、その時差（`utc_offset`）、使用量の帳簿の場所（`file`、省略可） |
 | `[admin]` | 省略可。管理の窓口のソケットの場所（`socket`） |
+| `[client]` | 省略可。クライアントのセットアップ用スクリプトに埋め込む公開の URL（`public_url`、`https://<ホスト>`）。省略すると配らない |
 | `[[models]]` | クライアントに見せるモデル名（`id`）、裏側（`backend`）、裏側での実際のモデル名（`model`）、料金表（`price`。入力が長い呼び出しの料金があるモデルは `long_context` も） |
 
 - 料金表は、使用量を API の料金に換算するのに使う。値は Anthropic の料金のページに合わせる。省略できない
@@ -120,7 +121,14 @@ launchctl kickstart -k gui/$(id -u)/<ラベル>     # 起動し直す（コー�
 
 ## クライアントの Claude Code をつなぐ
 
-[docs/client-setup.md](docs/client-setup.md) を参照。`client/llm-gateway on` で経由にし、`off` で直接の接続に戻す。
+クライアントで1行を実行し、キーを貼り付ければ終わる（Claude Code が入っていなければ、それも入れる）。設定の `[client]` に `public_url` を書いたときだけ、サーバーがスクリプトを配る。
+
+```sh
+curl -fsSL https://llm.example.com/install | sh       # Mac
+irm https://llm.example.com/install.ps1 | iex         # Windows（PowerShell）
+```
+
+そのあとは `llm-gateway off` で直接の接続に戻し、`llm-gateway on` で経由に戻す。詳しくは [docs/client-setup.md](docs/client-setup.md)。
 
 ## 開発
 
@@ -138,7 +146,7 @@ node src/main.ts    # LaunchAgent を使わずに動かす
 | `src/backends/claude-cli/` | CLI の起動設定、窓口ツール、会話の記録の組み立て |
 | `src/usage/` | 使用量の換算、枠、帳簿 |
 | `src/admin/` | 管理の窓口と、キー・使用量の JSON の形 |
-| `client/` | クライアントの切り替えのコマンド |
+| `client/` | クライアントのセットアップ用スクリプトと切り替えのコマンド（Mac 用と Windows 用） |
 | `test/mock-anthropic/` | 台本どおりに返す、模擬の Messages API |
 | `spike/stage0/` | 段階0の検証スクリプト（本番のコードではない） |
 

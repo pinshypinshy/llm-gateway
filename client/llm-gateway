@@ -67,6 +67,8 @@ function on(paths, urlArg) {
   makeDir(paths.ownDir);
   writeFile(paths.url, `${url}\n`);
   writeFile(paths.state, `${JSON.stringify(state, null, 2)}\n`);
+  // Claude Code を一度も起動していなければ、設定のフォルダがまだない
+  makeDir(paths.settings.replace(/\/[^/]*$/, ''));
   writeFile(paths.settings, `${JSON.stringify(settings, null, 2)}\n`);
   return `on: Claude Code now goes through ${url} (key: ${keyFile}).\nStart a new Claude Code session for this to take effect.`;
 }
