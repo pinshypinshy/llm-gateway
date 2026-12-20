@@ -30,7 +30,7 @@ irm https://llm.example.com/install.ps1 | iex
 
 1. Claude Code が入っていなければ入れ、`~/.local/bin` を PATH に足す。手順は公式のインストーラと同じで、ダウンロードの進み具合を表示し、IPv4 と IPv6 のうち速い方を使う
 2. キーをサーバーで確かめ、`~/.config/llm-gateway/gateway.key` に保存する。前のキーのファイルは `.key.bak-<日時>` に名前を変えて残す
-3. 切り替えのコマンド `llm-gateway` を置き、経由する設定にする
+3. 切り替えのコマンド `llm-gateway` を置き、今つなぐかを聞く（`y` で経由する設定にし、`n` なら切り替えない。あとから `llm-gateway on` でつなげる）
 
 キーを入れ替えるときや、切り替えのコマンドを新しくするときも、同じ1行を実行する。
 

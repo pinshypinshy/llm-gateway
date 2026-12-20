@@ -71,7 +71,7 @@ test('public_url を設定していなければ、配らない', async () => {
 });
 
 /**
- * 疑似端末の中で install.sh を動かす。lines は、キーを聞かれるたびに打ち込む行。
+ * 疑似端末の中で install.sh を動かす。lines は、問い（キー、つなぐかの y/n）が出るたびに、出た順に打ち込む行。
  * downloads を渡さなければ、claude は入っている扱いにする（ダウンロードしない）。
  * 渡せば、claude がない状態で、その URL から Claude Code を入れさせる
  */
@@ -86,7 +86,7 @@ async function runInstall(lines: readonly string[], downloads?: string): Promise
   }
   const helper = join(import.meta.dirname, '../helpers/pty-run.py');
   return new Promise((resolve) => {
-    execFile('python3', [helper, 'Key for llm-gateway', JSON.stringify(lines), '/bin/sh', script], {
+    execFile('python3', [helper, 'Key for llm-gateway|\\(y/n\\)', JSON.stringify(lines), '/bin/sh', script], {
       env: {
         HOME: home, SHELL: '/bin/zsh', PATH: `${fakeBin}:/usr/bin:/bin:/usr/sbin`,
         ...(downloads === undefined ? {} : { LLM_GATEWAY_CLAUDE_DOWNLOADS: downloads }),
@@ -122,7 +122,7 @@ async function startReleases(options: { badChecksum?: boolean } = {}): Promise<{
 test('Mac：Claude Code がなければ、速い方の経路でダウンロードし、確かめてから入れる', async () => {
   const releases = await startReleases();
   try {
-    const r = await runInstall([keys.plainKey], releases.url);
+    const r = await runInstall([keys.plainKey, 'y'], releases.url);
     assert.equal(r.ok, true, r.out);
     assert.match(r.out, /\[1\/4\] Claude Code/);
     assert.match(r.out, /Using IPv4/);
@@ -155,8 +155,10 @@ test('Mac：キーを聞いて確かめ、保存し、切り替えのコマン�
   await writeFile(join(conf, 'old.key'), 'lgw-old\n');
 
   // 形の違う入力と、サーバーが断るキーのあとで、正しいキーを入れる
-  const first = await runInstall(['not-a-key', 'lgw-wrong', keys.plainKey]);
+  // つなぐかは、y か n を入れるまで聞き直す
+  const first = await runInstall(['not-a-key', 'lgw-wrong', keys.plainKey, '', 'maybe', 'y']);
   assert.equal(first.ok, true, first.out);
+  assert.equal(first.out.match(/Type y or n/g)?.length, 2);
   assert.match(first.out, /does not look like a key/);
   assert.match(first.out, /did not accept this key/);
   assert.match(first.out, /The key works/);
@@ -175,11 +177,26 @@ test('Mac：キーを聞いて確かめ、保存し、切り替えのコマン�
   assert.equal(settings.apiKeyHelper, `cat '${join(conf, 'gateway.key')}'`);
 
   // 2回目：PATH の行を重ねて足さず、off で最初の状態（設定なし）に戻る
-  const second = await runInstall([keys.plainKey]);
+  // 2回目は n：つないだまま変えない
+  const second = await runInstall([keys.plainKey, 'n']);
   assert.equal(second.ok, true, second.out);
+  assert.match(second.out, /Nothing was switched: Claude Code still goes through llm-gateway/);
+  assert.equal(JSON.parse(await readFile(join(home, '.claude/settings.json'), 'utf8')).env['ANTHROPIC_BASE_URL'], app.directUrl);
   assert.equal((await readFile(join(home, '.zshrc'), 'utf8')).match(/\.local\/bin/g)?.length, 1);
   await promisify(execFile)('osascript', ['-l', 'JavaScript', join(home, '.local/bin/llm-gateway'), 'off'], { env: { HOME: home } });
   assert.deepEqual(JSON.parse(await readFile(join(home, '.claude/settings.json'), 'utf8')), {});
+});
+
+test('Mac：つながないと答えたら、設定は変えずに、あとで llm-gateway on だけでつなげるようにしておく', async () => {
+  const r = await runInstall([keys.plainKey, 'n']);
+  assert.equal(r.ok, true, r.out);
+  assert.match(r.out, /keeps using your own Claude subscription/);
+  await assert.rejects(stat(join(home, '.claude/settings.json')));
+  assert.equal(await readFile(join(home, '.config/llm-gateway/gateway.key'), 'utf8'), `${keys.plainKey}\n`);
+  // URL は覚えてあるので、引数なしの on でつながる
+  await promisify(execFile)('osascript', ['-l', 'JavaScript', join(home, '.local/bin/llm-gateway'), 'on'], { env: { HOME: home } });
+  const settings = JSON.parse(await readFile(join(home, '.claude/settings.json'), 'utf8')) as { env: Record<string, string> };
+  assert.equal(settings.env['ANTHROPIC_BASE_URL'], app.directUrl);
 });
 
 test('Mac：キーを入れなければ、何も書かずに終わる', async () => {

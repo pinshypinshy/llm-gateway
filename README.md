@@ -121,7 +121,7 @@ launchctl kickstart -k gui/$(id -u)/<ラベル>     # 起動し直す（コー�
 
 ## クライアントの Claude Code をつなぐ
 
-クライアントで1行を実行し、キーを貼り付ければ終わる（Claude Code が入っていなければ、それも入れる）。設定の `[client]` に `public_url` を書いたときだけ、サーバーがスクリプトを配る。
+クライアントで1行を実行し、キーを貼り付けて、今つなぐか（y/n）に答えれば終わる（Claude Code が入っていなければ、それも入れる）。設定の `[client]` に `public_url` を書いたときだけ、サーバーがスクリプトを配る。
 
 ```sh
 curl -fsSL https://llm.example.com/install | sh       # Mac

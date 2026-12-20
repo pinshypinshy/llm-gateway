@@ -8,7 +8,8 @@
 #    the official one shows nothing while it downloads about 300 MB, and some networks are very slow over one of them.
 # 2. Ask for the key issued for this machine, and check it against the gateway.
 # 3. Save the key to ~/.config/llm-gateway/gateway.key (readable only by you).
-# 4. Install the switch command (llm-gateway on|off|status) to ~/.local/bin and turn it on.
+# 4. Install the switch command (llm-gateway on|off|status|doctor|update) to ~/.local/bin, and ask whether to
+#    go through the gateway now. Only a yes turns it on; a no leaves the current state as it is.
 #
 # Running it again is safe: it replaces the key and the switch command, and keeps what `off` restores.
 # The gateway replaces __LLM_GATEWAY_URL__ with its own URL when it serves this file.
@@ -153,14 +154,35 @@ done
 ( umask 077 && printf '%s\n' "$KEY" >"$KEY_FILE.tmp" ) && mv "$KEY_FILE.tmp" "$KEY_FILE"
 KEY=''
 
-# 4. The switch command, then turn it on.
-say '[4/4] Turning it on'
+# 4. The switch command, then ask whether to go through the gateway.
+say '[4/4] Switch command'
 mkdir -p "$BIN"
 curl -fsSL "$URL/client/llm-gateway" -o "$BIN/llm-gateway.tmp" || die 'could not download the switch command.'
 chmod 755 "$BIN/llm-gateway.tmp"
 mv "$BIN/llm-gateway.tmp" "$BIN/llm-gateway"
-"$BIN/llm-gateway" on "$URL"
+# `llm-gateway on` without a URL reads it from here, so keep it even when the answer is no
+( umask 077 && printf '%s\n' "$URL" >"$CONF/url" )
+
+# Asked until the answer is y or n: an Enter alone does not decide (design doc, chapter 10)
+while :; do
+  printf 'Go through llm-gateway now? Answer n to keep using your own Claude subscription. (y/n): ' >/dev/tty
+  ANSWER=''
+  IFS= read -r ANSWER </dev/tty || die 'no answer was given.'
+  case "$ANSWER" in
+    y|Y|yes|YES|Yes) "$BIN/llm-gateway" on "$URL"; ON=1; break ;;
+    n|N|no|NO|No) ON=0; break ;;
+    *) say 'Type y or n, then press return.' ;;
+  esac
+done
 
 say ''
-say 'Done. Open a new terminal and run: claude'
-say 'To connect directly again: llm-gateway off   (and back: llm-gateway on)'
+if [ "$ON" = 1 ]; then
+  say 'Done. Open a new terminal and run: claude'
+  say 'To use your own subscription again: llm-gateway off   (and back: llm-gateway on)'
+elif [ -f "$CONF/client-state.json" ]; then
+  say 'Done. Nothing was switched: Claude Code still goes through llm-gateway.'
+  say 'To use your own subscription: llm-gateway off'
+else
+  say 'Done. Nothing was switched: Claude Code keeps using your own Claude subscription.'
+  say 'To go through llm-gateway later: llm-gateway on'
+fi

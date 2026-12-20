@@ -8,7 +8,8 @@
 #    Without curl.exe (Windows 10 before 1803), it falls back to the official installer.
 # 2. Ask for the key issued for this machine, and check it against the gateway.
 # 3. Save the key to %USERPROFILE%\.config\llm-gateway\gateway.key.
-# 4. Install the switch command (llm-gateway on|off|status) and turn it on.
+# 4. Install the switch command (llm-gateway on|off|status|doctor|update), and ask whether to go through the
+#    gateway now. Only a yes turns it on; a no leaves the current state as it is.
 #
 # Running it again is safe: it replaces the key and the switch command, and keeps what `off` restores.
 # The gateway replaces __LLM_GATEWAY_URL__ with its own URL when it serves this file.
@@ -167,7 +168,7 @@
 
   # 4. The switch command. The .ps1 stays out of PATH (PowerShell would pick it before the .cmd, and the default
   # execution policy blocks scripts); the .cmd in PATH starts it with -ExecutionPolicy Bypass.
-  Say '[4/4] Turning it on'
+  Say '[4/4] Switch command'
   $ps1 = Join-Path $conf 'llm-gateway.ps1'
   try {
     Invoke-WebRequest -UseBasicParsing -Uri "$Url/client/llm-gateway.ps1" -OutFile "$ps1.tmp"
@@ -179,10 +180,33 @@
   $cmd = Join-Path $bin 'llm-gateway.cmd'
   [IO.File]::WriteAllText($cmd, "@powershell -NoProfile -ExecutionPolicy Bypass -File `"%USERPROFILE%\.config\llm-gateway\llm-gateway.ps1`" %*`r`n", [Text.Encoding]::ASCII)
 
-  & $cmd on $Url
-  if ($LASTEXITCODE -ne 0) { Problem 'could not turn it on. See the message above.'; return }
+  # `llm-gateway on` without a URL reads it from here, so keep it even when the answer is no
+  [IO.File]::WriteAllText((Join-Path $conf 'url'), "$Url`n", $utf8)
+
+  # Asked until the answer is y or n: an Enter alone does not decide (design doc, chapter 10)
+  $on = $false
+  while ($true) {
+    $answer = Read-Host 'Go through llm-gateway now? Answer n to keep using your own Claude subscription. (y/n)'
+    if ($null -eq $answer) { Problem 'no answer was given.'; return }
+    $answer = $answer.Trim().ToLower()
+    if ($answer -eq 'y' -or $answer -eq 'yes') { $on = $true; break }
+    if ($answer -eq 'n' -or $answer -eq 'no') { break }
+    Say 'Type y or n, then press Enter.'
+  }
+  if ($on) {
+    & $cmd on $Url
+    if ($LASTEXITCODE -ne 0) { Problem 'could not turn it on. See the message above.'; return }
+  }
 
   Say ''
-  Say 'Done. Open a new terminal and run: claude'
-  Say 'To connect directly again: llm-gateway off   (and back: llm-gateway on)'
+  if ($on) {
+    Say 'Done. Open a new terminal and run: claude'
+    Say 'To use your own subscription again: llm-gateway off   (and back: llm-gateway on)'
+  } elseif (Test-Path -LiteralPath (Join-Path $conf 'client-state.json')) {
+    Say 'Done. Nothing was switched: Claude Code still goes through llm-gateway.'
+    Say 'To use your own subscription: llm-gateway off'
+  } else {
+    Say 'Done. Nothing was switched: Claude Code keeps using your own Claude subscription.'
+    Say 'To go through llm-gateway later: llm-gateway on'
+  }
 }
