@@ -165,7 +165,7 @@ test('URL を知らない、キーのファイルが1つでない、settings.jso
 test('知らないサブコマンドには、実行環境のエラーの形ではなく、使い方だけを標準エラー出力に書いて終了コード 1 で終わる', async () => {
   const typo = await cli('satus');
   assert.equal(typo.ok, false);
-  assert.equal(typo.out, 'llm-gateway: usage: llm-gateway on [URL] | off | status | doctor\n');
+  assert.equal(typo.out, 'llm-gateway: usage: llm-gateway on [URL] | off | status | doctor | update\n');
 });
 });
 }

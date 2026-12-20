@@ -41,6 +41,7 @@ llm-gateway off      # 直接の接続に戻す
 llm-gateway on       # 経由にする
 llm-gateway status   # 今どちらかを表示する
 llm-gateway doctor   # うまくいかないとき：つながるまでの各段階を確かめる（キーは表示しない）
+llm-gateway update   # このコマンド自身を最新版にする（キーと設定には触れない）
 ```
 
 - 切り替えたら、Claude Code を起動し直す（動いているセッションには効かない）

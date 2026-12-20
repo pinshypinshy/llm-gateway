@@ -270,11 +270,11 @@ test('Windows：Install-Claude は速い方の経路でダウンロードし、�
   }
 });
 
-/** 切り替えのコマンド（Mac 用か Windows 用）を、テスト用の HOME で動かす */
-function runSwitch(kind: 'jxa' | 'ps1', args: readonly string[], extraPath: string): Promise<{ code: number; out: string }> {
+/** 切り替えのコマンド（Mac 用か Windows 用）を、テスト用の HOME で動かす。script を省くと、リポジトリのものを動かす */
+function runSwitch(kind: 'jxa' | 'ps1', args: readonly string[], extraPath: string, script?: string): Promise<{ code: number; out: string }> {
   const [cmd, pre] = kind === 'jxa'
-    ? ['osascript', ['-l', 'JavaScript', join(CLIENT_DIR, 'llm-gateway')]]
-    : [pwsh, ['-NoProfile', '-NonInteractive', '-File', join(CLIENT_DIR, 'llm-gateway.ps1')]];
+    ? ['osascript', ['-l', 'JavaScript', script ?? join(CLIENT_DIR, 'llm-gateway')]]
+    : [pwsh, ['-NoProfile', '-NonInteractive', '-File', script ?? join(CLIENT_DIR, 'llm-gateway.ps1')]];
   return new Promise((resolve) => {
     execFile(cmd, [...pre, ...args], {
       env: { HOME: home, USERPROFILE: home, PATH: `${extraPath}:${join(home, '.local/bin')}:/usr/bin:/bin` },
@@ -311,6 +311,46 @@ for (const kind of ['jxa', 'ps1'] as const) {
     assert.match(bad.out, /NG {2}Key: not accepted/);
     assert.match(bad.out, /-> the key may have been revoked/);
     assert.ok(!bad.out.includes('lgw-revoked'));
+  });
+}
+
+for (const kind of ['jxa', 'ps1'] as const) {
+  const name = kind === 'jxa' ? 'Mac' : 'Windows';
+  test(`${name}：update はコマンド自身を最新版に置き換え、キーと設定には触れない。取れなければ置き換えない`, { skip: kind === 'ps1' && !hasPwsh ? 'pwsh が見つからない' : false }, async () => {
+    const conf = join(home, '.config/llm-gateway');
+    await mkdir(conf, { recursive: true });
+    await writeFile(join(conf, 'gateway.key'), `${keys.plainKey}\n`);
+    const [served, target] = kind === 'jxa'
+      ? ['/client/llm-gateway', join(home, '.local/bin/llm-gateway')]
+      : ['/client/llm-gateway.ps1', join(conf, 'llm-gateway.ps1')];
+    const latest = await (await fetch(app.directUrl + served)).text();
+    await mkdir(join(target, '..'), { recursive: true });
+    // 古い版：最新版に1行足したもの
+    const old = latest.replace('\n', '\n// old version\n'.replace('//', kind === 'jxa' ? '//' : '#'));
+    await writeFile(target, old);
+    await chmod(target, 0o755);
+    assert.equal((await runSwitch(kind, ['on', app.directUrl], '', target)).code, 0);
+    const settingsPath = join(home, '.claude/settings.json');
+    const settings = await readFile(settingsPath, 'utf8');
+
+    const first = await runSwitch(kind, ['update'], '', target);
+    assert.equal(first.code, 0, first.out);
+    assert.match(first.out, /now the latest version/);
+    assert.equal(await readFile(target, 'utf8'), latest);
+    assert.equal(await readFile(settingsPath, 'utf8'), settings);
+    assert.equal(await readFile(join(conf, 'gateway.key'), 'utf8'), `${keys.plainKey}\n`);
+
+    const again = await runSwitch(kind, ['update'], '', target);
+    assert.match(again.out, /already the latest/);
+
+    // サーバーにつながらなければ、置き換えない
+    await writeFile(target, old);
+    await writeFile(join(conf, 'url'), 'http://127.0.0.1:9\n');
+    const failed = await runSwitch(kind, ['update'], '', target);
+    assert.equal(failed.code, 1, failed.out);
+    assert.match(failed.out, /could not download/);
+    assert.equal(await readFile(target, 'utf8'), old);
+    assert.deepEqual((await readdir(join(target, '..'))).filter((n) => n.endsWith('.tmp')), []);
   });
 }
 

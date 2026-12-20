@@ -6,6 +6,7 @@
 #   llm-gateway off        connect directly again
 #   llm-gateway status     show which one is in effect
 #   llm-gateway doctor     when something is wrong: check each step to the gateway and sum it up on one screen (no key shown)
+#   llm-gateway update     replace this command with the latest version the gateway serves (the key and settings are not touched)
 #
 # Only the llm-gateway entries of ~/.claude/settings.json are added or removed; nothing else is touched.
 # The values before `on` are kept in ~/.config/llm-gateway/client-state.json, and `off` puts them back.
@@ -299,6 +300,36 @@ function Invoke-Doctor($Paths, [string]$HomeDir) {
   if ($script:bad -gt 0) { exit 1 }
 }
 
+# Replace this command (the .ps1 the setup put in ~/.config/llm-gateway) with the latest version the gateway serves.
+# The key and settings.json are not touched (no `on` again). A download that is not this command (an error page, say)
+# replaces nothing. PowerShell reads the whole script before running it, so replacing the running file is safe.
+function Invoke-Update($Paths) {
+  $url = Read-Text $Paths.url
+  if ($null -eq $url) { $url = '' }
+  $url = $url.Trim()
+  if ($url -eq '') { Fail 'the gateway URL is not known. Run the setup command again.' }
+  $target = Join-Path $Paths.ownDir 'llm-gateway.ps1'
+  if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { Fail "$target is not found. Run the setup command again." }
+  $tmp = "$target.tmp"
+  $text = $null
+  try {
+    Invoke-WebRequest -UseBasicParsing -Uri "$url/client/llm-gateway.ps1" -OutFile $tmp -TimeoutSec 60
+    $text = Read-Text $tmp
+  } catch {
+    $text = $null
+  }
+  if ($null -eq $text -or -not $text.StartsWith("# Switch this Windows machine's Claude Code")) {
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    Fail "could not download the latest version from $url. Check the connection and try again."
+  }
+  if ($text -eq (Read-Text $target)) {
+    Remove-Item -LiteralPath $tmp -Force
+    return 'update: already the latest version.'
+  }
+  Move-Item -LiteralPath $tmp -Destination $target -Force
+  return 'update: the llm-gateway command is now the latest version.'
+}
+
 $homeDir = $env:USERPROFILE
 if (-not $homeDir) { Fail 'USERPROFILE is not set.' }
 $configDir = $env:CLAUDE_CONFIG_DIR
@@ -320,5 +351,6 @@ switch ($command) {
   'off' { Write-Output (Invoke-Off $paths) }
   'status' { Write-Output (Invoke-Status $paths) }
   'doctor' { Invoke-Doctor $paths $homeDir }
-  default { Fail 'usage: llm-gateway on [URL] | off | status | doctor' }
+  'update' { Write-Output (Invoke-Update $paths) }
+  default { Fail 'usage: llm-gateway on [URL] | off | status | doctor | update' }
 }

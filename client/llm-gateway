@@ -5,6 +5,7 @@
 //   llm-gateway off        直接の接続に戻す
 //   llm-gateway status     今どちらかを表示する
 //   llm-gateway doctor     うまくいかないときに、つながるまでの各段階を確かめて、結果を1画面にまとめる（キーは表示しない）
+//   llm-gateway update     このコマンド自身を、サーバーが配る最新版に置き換える（キーと設定には触れない）
 //
 // ~/.claude/settings.json のうち、llm-gateway のための項目だけを足したり消したりし、ほかの設定には触れない。
 // 足す前の値は ~/.config/llm-gateway/client-state.json に取っておき、off で元に戻す。
@@ -41,7 +42,8 @@ function run(argv) {
   if (command === 'off') return off(paths);
   if (command === 'status') return status(paths);
   if (command === 'doctor') return doctor(paths, home);
-  fail('usage: llm-gateway on [URL] | off | status | doctor');
+  if (command === 'update') return update(paths, home);
+  fail('usage: llm-gateway on [URL] | off | status | doctor | update');
 }
 
 function on(paths, urlArg) {
@@ -170,6 +172,36 @@ function doctor(paths, home) {
     $.exit(1);
   }
   return text;
+}
+
+/**
+ * このコマンド自身（セットアップが置いた ~/.local/bin/llm-gateway）を、サーバーが配る最新版に置き換える。
+ * キーと settings.json には触れない（on もし直さない）。取ってきたものがこのコマンドでなければ（エラーのページなど）、置き換えない
+ */
+function update(paths, home) {
+  const url = (readFile(paths.url) ?? '').trim();
+  if (url === '') fail('the gateway URL is not known. Run the setup command again.');
+  const target = `${home}/.local/bin/llm-gateway`;
+  if (!isExecutable(target)) fail(`${target} is not found. Run the setup command again.`);
+  const tmp = `${target}.tmp`;
+  const got = curl(['-f', '-o', tmp, `${url}/client/llm-gateway`]);
+  const text = readFile(tmp);
+  if (got.code !== 0 || text === undefined || !text.startsWith('#!/usr/bin/osascript -l JavaScript')) {
+    removeFile(tmp);
+    fail(`could not download the latest version from ${url}. Check the connection and try again.`);
+  }
+  if (text === readFile(target)) {
+    removeFile(tmp);
+    return 'update: already the latest version.';
+  }
+  const fm = $.NSFileManager.defaultManager;
+  fm.setAttributesOfItemAtPathError($({ NSFilePosixPermissions: 0o755 }), tmp, null);
+  // 同じフォルダの中での置き換えなので、途中で止まっても古い版か新しい版のどちらかが残る
+  if (!fm.replaceItemAtURLWithItemAtURLBackupItemNameOptionsResultingItemURLError($.NSURL.fileURLWithPath(target), $.NSURL.fileURLWithPath(tmp), $(), 0, null, null)) {
+    removeFile(tmp);
+    fail(`could not replace ${target}.`);
+  }
+  return 'update: the llm-gateway command is now the latest version.';
 }
 
 /** curl を呼ぶ。input は標準入力に渡す（キーをコマンドの引数に載せず、ほかのプロセスから見えないようにする） */
