@@ -23,11 +23,10 @@
     font: 16px/1.75 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
   }
   main { max-width: 720px; margin: 0 auto; padding: 32px 20px 64px; }
-  h1 { font-size: 26px; line-height: 1.4; margin: 0 0 8px; }
+  h1 { font-size: 26px; line-height: 1.4; margin: 0 0 16px; }
   h2 { font-size: 20px; margin: 40px 0 12px; padding-top: 8px; border-top: 1px solid var(--line); }
   h3 { font-size: 17px; margin: 28px 0 8px; }
   p { margin: 8px 0; }
-  .lead { color: var(--muted); margin-bottom: 24px; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; margin: 16px 0; }
   ol.steps { padding-left: 0; list-style: none; counter-reset: step; margin: 0; }
   ol.steps > li { counter-increment: step; position: relative; padding: 0 0 20px 44px; }
@@ -65,12 +64,29 @@
   th, td { text-align: left; vertical-align: top; padding: 8px 6px; border-bottom: 1px solid var(--line); }
   th { color: var(--muted); font-weight: 600; font-size: 13px; }
   .muted { color: var(--muted); font-size: 14px; }
+  details.acc { background: var(--card); border: 1px solid var(--line); border-radius: 12px; margin: 12px 0; }
+  details.acc > summary {
+    list-style: none; cursor: pointer; padding: 14px 18px; display: flex; align-items: center; gap: 12px;
+  }
+  details.acc > summary::-webkit-details-marker { display: none; }
+  details.acc > summary h2 { flex: 1; margin: 0; padding: 0; border: 0; font-size: 18px; line-height: 1.4; }
+  /* 開閉の矢印。閉じているときは下向き、開いているときは上向き */
+  details.acc > summary::after {
+    content: ""; flex: none; width: 9px; height: 9px; margin-right: 4px;
+    border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted);
+    transform: translateY(-3px) rotate(45deg); transition: transform .15s;
+  }
+  details.acc[open] > summary::after { transform: translateY(2px) rotate(225deg); }
+  details.acc > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 12px; }
+  /* 中身の上の余白は、ここでまとめて取る。最初の要素自身の上の余白は消し、項目ごとに差が出ないようにする */
+  .acc-body { padding: 20px 18px 12px; border-top: 1px solid var(--line); }
+  .acc-body > :first-child { margin-top: 0; }
+  .acc-body pre.screen, .acc-body .cmd { max-width: 100%; }
 </style>
 </head>
 <body>
 <main>
   <h1>Claude Code を llm-gateway につなぐ</h1>
-  <p class="lead">パソコンの Claude Code（AI に作業を手伝ってもらうためのアプリ）を、このサーバーを通して使えるようにする手順です。コマンドを1つ貼り付けて、キーを入れるだけで終わります。</p>
 
   <div class="card">
     <strong>始める前に用意するもの</strong>
@@ -81,13 +97,16 @@
     <p class="muted">Claude Code がまだ入っていなくても大丈夫です。手順の中で自動で入ります。</p>
   </div>
 
+  <details class="acc" open>
+    <summary><h2>セットアップ</h2></summary>
+    <div class="acc-body">
   <div class="tabs" role="tablist">
     <button role="tab" id="tab-mac" aria-selected="true" aria-controls="mac">Mac の場合</button>
     <button role="tab" id="tab-win" aria-selected="false" aria-controls="win">Windows の場合</button>
   </div>
 
   <section id="mac" role="tabpanel" aria-labelledby="tab-mac">
-    <h2>Mac でのセットアップ</h2>
+    <h3>Mac でのセットアップ</h3>
     <ol class="steps">
       <li>
         <strong>「ターミナル」を開く</strong>
@@ -119,7 +138,7 @@ Done. Open a new terminal and run: claude</pre>
   </section>
 
   <section id="win" role="tabpanel" aria-labelledby="tab-win" hidden>
-    <h2>Windows でのセットアップ</h2>
+    <h3>Windows でのセットアップ</h3>
     <ol class="steps">
       <li>
         <strong>「PowerShell」を開く</strong>
@@ -149,8 +168,12 @@ Done. Open a new terminal and run: claude</pre>
       </li>
     </ol>
   </section>
+    </div>
+  </details>
 
-  <h2>はじめて使う</h2>
+  <details class="acc">
+    <summary><h2>はじめて使う</h2></summary>
+    <div class="acc-body">
   <ol class="steps">
     <li>
       <strong>ターミナル（Windows は PowerShell）を、もう一度開く</strong>
@@ -172,8 +195,12 @@ Done. Open a new terminal and run: claude</pre>
     </li>
   </ol>
   <div class="note">Claude Code は、開いているフォルダの中のファイルを読んだり書き換えたりします。作業したいフォルダに移ってから <code>claude</code> を起動してください。</div>
+    </div>
+  </details>
 
-  <h2>つなぎ方を切り替える</h2>
+  <details class="acc">
+    <summary><h2>つなぎ方を切り替える</h2></summary>
+    <div class="acc-body">
   <p>セットアップすると、Claude Code はいつもこのサーバーを通るようになります。次のコマンドで切り替えられます。切り替えたら、Claude Code を起動し直してください。</p>
   <table>
     <tr><th>コマンド</th><th>すること</th></tr>
@@ -182,16 +209,60 @@ Done. Open a new terminal and run: claude</pre>
     <tr><td><code>llm-gateway status</code></td><td>今どちらになっているかを表示する</td></tr>
   </table>
   <p>キーを新しいものに替えるときは、セットアップのコマンドをもう一度実行してください。何度実行しても大丈夫です。</p>
+    </div>
+  </details>
 
-  <h2>このサーバーを通している間にできないこと</h2>
+  <details class="acc">
+    <summary><h2>Claude のデスクトップアプリで使う</h2></summary>
+    <div class="acc-body">
+  <p>Claude のデスクトップアプリ（Mac・Windows）も、このサーバーを通して使えます。上のセットアップ（コマンド）とは別の設定で、アプリの画面から行います。コマンドのセットアップをしていなくても使えます。</p>
+  <ol class="steps">
+    <li>
+      <strong>開発者モードをオンにする</strong>
+      アプリの上のメニューで「Help」→「Troubleshooting」→「Enable Developer Mode」を選びます。メニューに「Developer」が増えます。
+    </li>
+    <li>
+      <strong>接続の設定を開く</strong>
+      「Developer」→「Configure Third-Party Inference」を選びます。「セットアップ」の画面が開きます。
+    </li>
+    <li>
+      <strong>「接続」で「Gateway」を選び、次のように入れる</strong>
+      <table>
+        <tr><th>項目</th><th>入れるもの</th></tr>
+        <tr><td>認証情報の種類</td><td>キーをそのまま入れる種類を選びます。選ぶと、キーを入れる欄が出ます</td></tr>
+        <tr><td>キーの欄</td><td>受け取ったキー（<code>lgw-</code> で始まるもの）を貼り付けます</td></tr>
+        <tr><td>ゲートウェイ ベース URL</td><td>下の URL をそのまま入れます（最後に <code>/</code> や <code>/v1</code> を付けません）</td></tr>
+        <tr><td>Artifact プレビュー iframe のオリジン</td><td>空のまま</td></tr>
+        <tr><td>カスタム推論ヘッダー</td><td>何も足しません</td></tr>
+      </table>
+      <div class="cmd"><code>__LLM_GATEWAY_URL__</code><button type="button">コピー</button></div>
+      キーの送り方を選ぶ欄が出たら、「Bearer」と「x-api-key」のどちらでもかまいません。
+    </li>
+    <li>
+      <strong>「変更を適用」を押す</strong>
+      アプリが起動し直します。そのあと、いつもどおりに話しかけて使えます。
+    </li>
+  </ol>
+  <div class="note">元に戻すときは、同じ「セットアップ」の画面の「接続」を Gateway から元に戻して、「変更を適用」を押します。Claude のアカウントからサインアウトする必要はありません。</div>
+  <p class="muted">新しい会話の最初は、アプリが送る長い指示の分だけ、キーの使用量が多めに数えられます。</p>
+    </div>
+  </details>
+
+  <details class="acc">
+    <summary><h2>このサーバーを通している間にできないこと</h2></summary>
+    <div class="acc-body">
   <ul>
     <li>Claude Code の Web 検索</li>
     <li>スマートフォンなどから操作する Remote Control</li>
-    <li>デスクトップアプリ版の Claude（ターミナルの <code>claude</code> でだけ使えます）</li>
+    <li>デスクトップアプリは、上のコマンドのセットアップでは切り替わりません（アプリの画面で設定します。「Claude のデスクトップアプリで使う」）</li>
     <li>claude.ai のアカウントに登録したスキルやコネクタ</li>
   </ul>
+    </div>
+  </details>
 
-  <h2>うまくいかないとき</h2>
+  <details class="acc">
+    <summary><h2>うまくいかないとき</h2></summary>
+    <div class="acc-body">
   <table>
     <tr><th>表示</th><th>原因と対処</th></tr>
     <tr><td><code>That does not look like a key</code></td><td>貼り付けたものがキーではありません。<code>lgw-</code> で始まる文字列を、最初から最後までコピーし直してください</td></tr>
@@ -203,6 +274,8 @@ Done. Open a new terminal and run: claude</pre>
     <tr><td>Claude Code の中で <code>429</code> や <code>usage limit</code></td><td>このキーで使える量の上限に達しました。表示された時刻になると、また使えます</td></tr>
   </table>
   <p class="muted">それでも直らないときは、表示された文をそのままコピーして、管理している人に送ってください。</p>
+    </div>
+  </details>
 </main>
 <script>
   // Mac と Windows の切り替え。開いた端末に合わせて最初のタブを選ぶ

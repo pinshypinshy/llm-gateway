@@ -53,6 +53,8 @@ test('配るファイルはキーなしで取れ、セットアップ用には U
   assert.ok(html.includes(`curl -fsSL ${app.directUrl}/install | sh`));
   assert.ok(html.includes(`irm ${app.directUrl}/install.ps1 | iex`));
   assert.ok(!html.includes('__LLM_GATEWAY_URL__'));
+  // デスクトップアプリに入れる接続先も、埋め込んだ URL になっている
+  assert.ok(html.includes(`<code>${app.directUrl}</code>`));
   // 配るのは決まったパスだけ
   assert.equal((await fetch(`${app.directUrl}/client/install.sh`)).status, 401);
 });
