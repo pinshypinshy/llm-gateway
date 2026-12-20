@@ -5,7 +5,7 @@ import { Owner } from '../../src/auth/owner.ts';
 
 export function testOwner(name = 'test'): Owner {
   const { records, key } = addKey([], name, { webSearch: false });
-  const result = Owner.authenticate(key, records);
+  const result = Owner.authenticate(key, records, new Date());
   if (!result.ok) throw new Error(`test owner could not be authenticated: ${result.reason}`);
   return result.owner;
 }

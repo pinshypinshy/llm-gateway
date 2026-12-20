@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { request as httpRequest } from 'node:http';
 import { afterEach, beforeEach, describe, test } from 'node:test';
+import { addKey } from '../../src/auth/keys.ts';
 import { BackendError } from '../../src/core/errors.ts';
 import type { RequestLog } from '../../src/core/log.ts';
 import { parseSse, startTestApp, testKeys, textOf, type TestApp } from '../helpers/app.ts';
@@ -117,6 +118,32 @@ describe('認証', () => {
     for (let i = 0; i < 3; i++) await post('/v1/messages', body(), { ...wrong, 'cf-connecting-ip': `198.51.100.${i}` });
     const direct = await post('/v1/messages', body(), { 'cf-connecting-ip': '198.51.100.99' });
     assert.equal(direct.status, 429);
+  });
+});
+
+describe('使用期限', () => {
+  test('期限を過ぎたキーは 401 で期限切れと伝え、認証の失敗に数えない', async () => {
+    const now = new Date('2026-06-01T00:00:00Z');
+    const expired = addKey([], 'old', { webSearch: false, now: new Date('2026-01-01T00:00:00Z'), expires: new Date('2026-05-01T00:00:00Z') });
+    const valid = addKey(expired.records, 'new', { webSearch: false, now: new Date('2026-01-01T00:00:00Z'), expires: new Date('2026-07-01T00:00:00Z') });
+    await app.close();
+    app = await startTestApp({ backend, keys: valid.records, now: () => now });
+
+    // 失敗の上限（3回）を超えて送っても、締め出されない
+    for (let i = 0; i < 5; i++) {
+      const res = await post('/v1/messages', body(), { 'x-api-key': expired.key });
+      assert.equal(res.status, 401);
+      const json = (await res.json()) as { error: { type: string; message: string } };
+      assert.equal(json.error.type, 'authentication_error');
+      assert.equal(json.error.message, 'This API key expired at 2026-05-01T00:00:00.000Z.');
+    }
+    assert.equal(backend.requests.length, 0);
+    const [log] = requestLogs();
+    assert.equal(log?.keyName, 'old');
+    assert.equal(log?.rejectReason, 'key_expired');
+
+    backend.enqueue(...textReply('ok'));
+    assert.equal((await post('/v1/messages', body(), { 'x-api-key': valid.key })).status, 200);
   });
 });
 

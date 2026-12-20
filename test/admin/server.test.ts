@@ -58,8 +58,8 @@ test('発行・一覧・上限の変更・失効ができ、キーそのもの�
 
   const listed = await call('GET', '/keys');
   assert.deepEqual(listed.json, {
-    schemaVersion: 1,
-    keys: [{ name: 'phone', created: record!.created, webSearch: true, limits: { fiveHourUsd: null, weeklyUsd: null } }],
+    schemaVersion: 2,
+    keys: [{ name: 'phone', created: record!.created, webSearch: true, limits: { fiveHourUsd: null, weeklyUsd: null }, expires: null }],
   });
   assert.ok(!JSON.stringify(listed.json).includes(secret));
 
@@ -68,7 +68,7 @@ test('発行・一覧・上限の変更・失効ができ、キーそのもの�
   const cleared = await call('PUT', '/keys/phone/limits', { fiveHourUsd: null });
   assert.deepEqual((cleared.json['key'] as { limits: unknown }).limits, { fiveHourUsd: null, weeklyUsd: 20 });
 
-  assert.deepEqual((await call('DELETE', '/keys/phone')).json, { schemaVersion: 1, revoked: 'phone' });
+  assert.deepEqual((await call('DELETE', '/keys/phone')).json, { schemaVersion: 2, revoked: 'phone' });
   assert.deepEqual(await readKeyFile(keysPath), []);
 });
 
@@ -86,6 +86,30 @@ test('断るときは、理由の名前と状態コードを返す', async () =>
   const notJson = await call('POST', '/keys', '{ broken');
   assert.deepEqual([notJson.status, codeOf(notJson)], [400, 'usage']);
   assert.equal((await call('GET', '/nothing')).status, 404);
+});
+
+test('期限付きで発行し、期限を変え、なくせる。期間ではなく日時で受け付ける', async () => {
+  const added = await call('POST', '/keys', { name: 'phone', expires: '2099-01-31T00:00+09:00' });
+  assert.equal(added.status, 201);
+  assert.equal((added.json['key'] as { expires: unknown }).expires, '2099-01-30T15:00:00.000Z');
+  const changed = await call('PUT', '/keys/phone/expiry', { expires: '2099-03-01T00:00Z' });
+  assert.equal((changed.json['key'] as { expires: unknown }).expires, '2099-03-01T00:00:00.000Z');
+  const cleared = await call('PUT', '/keys/phone/expiry', { expires: null });
+  assert.equal((cleared.json['key'] as { expires: unknown }).expires, null);
+  assert.equal((await readKeyFile(keysPath))[0]?.expires, undefined);
+
+  for (const [method, path, body] of [
+    ['POST', '/keys', { name: 'tablet', expires: '30d' }],
+    ['POST', '/keys', { name: 'tablet', expires: '2000-01-01T00:00Z' }],
+    ['PUT', '/keys/phone/expiry', { expires: '2099-02-30T00:00Z' }],
+  ] as const) {
+    const r = await call(method, path, body);
+    assert.deepEqual([r.status, codeOf(r)], [400, 'invalid_expiry'], JSON.stringify(body));
+  }
+  const missing = await call('PUT', '/keys/laptop/expiry', { expires: null });
+  assert.deepEqual([missing.status, codeOf(missing)], [404, 'not_found']);
+  const noField = await call('PUT', '/keys/phone/expiry', {});
+  assert.deepEqual([noField.status, codeOf(noField)], [400, 'usage']);
 });
 
 test('同時に発行しても、どちらの変更も失われない', async () => {

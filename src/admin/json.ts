@@ -5,7 +5,8 @@
 import type { KeyErrorCode, KeyRecord } from '../auth/keys.ts';
 import type { KeyUsageView, Totals, WindowView } from '../usage/ledger.ts';
 
-export const SCHEMA_VERSION = 1;
+// 2：キーに expires（使用期限）を足した
+export const SCHEMA_VERSION = 2;
 
 /** ハッシュは含めない */
 export interface KeySummary {
@@ -14,6 +15,8 @@ export interface KeySummary {
   readonly webSearch: boolean;
   /** USD に換算した金額。null は上限なし */
   readonly limits: { readonly fiveHourUsd: number | null; readonly weeklyUsd: number | null };
+  /** 使用期限（ISO 8601、UTC）。null は無期限 */
+  readonly expires: string | null;
 }
 
 export interface WindowJson {
@@ -51,6 +54,7 @@ export function keySummary(r: KeyRecord): KeySummary {
     created: r.created,
     webSearch: r.webSearch,
     limits: { fiveHourUsd: r.limits.fiveHourUsd ?? null, weeklyUsd: r.limits.weeklyUsd ?? null },
+    expires: r.expires ?? null,
   };
 }
 

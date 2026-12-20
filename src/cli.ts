@@ -1,10 +1,14 @@
 // コマンドの入口。
-//   node src/cli.ts keys add <名前> [--web-search] [--json]   キーを発行し、一度だけ表示する
+//   node src/cli.ts keys add <名前> [--web-search] [--expires <日時> | --expires-in <期間>] [--json]
+//                                                             キーを発行し、一度だけ表示する
 //   node src/cli.ts keys revoke <名前> [--json]               キーを失効させる
 //   node src/cli.ts keys list [--json]                        キーの一覧（ハッシュは表示しない）
 //   node src/cli.ts keys set-limit <名前> [--five-hour-usd <金額|none>] [--weekly-usd <金額|none>] [--json]
 //                                                             使用量の上限を変える（none で上限なし）
+//   node src/cli.ts keys set-expiry <名前> (--expires <日時|none> | --expires-in <期間>) [--json]
+//                                                             使用期限を変える（none で無期限）
 //   node src/cli.ts usage [--json]                            キーごとの使用量（設定と帳簿を読むだけ）
+// 日時はオフセット付きの ISO 8601（2027-01-31T00:00+09:00）、期間は今からの時間数か日数（12h、30d）。
 // キーのファイルの変更は、動いているサーバーが次のリクエストで読み直す（設計書9章）。
 // 帳簿（使用量）を書くのはサーバーだけで、このコマンドは読むだけにする。
 //
@@ -13,16 +17,18 @@
 
 import { parseArgs } from 'node:util';
 import { keySummary as summary, keyUsageJson, SCHEMA_VERSION, type JsonOutput, type KeyUsageJson, type WindowJson } from './admin/json.ts';
-import { addKey, KeyError, readKeyFile, revokeKey, setLimits, writeKeyFile } from './auth/keys.ts';
+import { addKey, isExpired, KeyError, parseExpiry, readKeyFile, revokeKey, setExpiry, setLimits, writeKeyFile } from './auth/keys.ts';
 import { KEYS_PATH, loadConfig } from './config.ts';
 import { readUsageFile, UsageLedger } from './usage/ledger.ts';
 
 const USAGE = `usage:
-  llm-gateway keys add <name> [--web-search] [--json]
+  llm-gateway keys add <name> [--web-search] [--expires <datetime> | --expires-in <duration>] [--json]
   llm-gateway keys revoke <name> [--json]
   llm-gateway keys list [--json]
   llm-gateway keys set-limit <name> [--five-hour-usd <usd|none>] [--weekly-usd <usd|none>] [--json]
-  llm-gateway usage [--json]`;
+  llm-gateway keys set-expiry <name> (--expires <datetime|none> | --expires-in <duration>) [--json]
+  llm-gateway usage [--json]
+<datetime> is ISO 8601 with an offset (2027-01-31T00:00+09:00). <duration> is hours or days from now (12h, 30d).`;
 
 class UsageError extends Error {}
 
@@ -34,25 +40,39 @@ async function main(argv: string[], json: boolean): Promise<void> {
       'web-search': { type: 'boolean', default: false },
       'five-hour-usd': { type: 'string' },
       'weekly-usd': { type: 'string' },
+      expires: { type: 'string' },
+      'expires-in': { type: 'string' },
       json: { type: 'boolean', default: false },
     },
   });
   const [group, command, name, ...rest] = positionals;
   const limitFlags = values['five-hour-usd'] !== undefined || values['weekly-usd'] !== undefined;
+  const expiryFlags = values.expires !== undefined || values['expires-in'] !== undefined;
   if (rest.length > 0) throw new UsageError();
+  if (values.expires !== undefined && values['expires-in'] !== undefined) throw new UsageError();
   if (group === 'usage') {
-    if (command !== undefined || values['web-search'] || limitFlags) throw new UsageError();
+    if (command !== undefined || values['web-search'] || limitFlags || expiryFlags) throw new UsageError();
     return showUsage(json);
   }
   if (group !== 'keys') throw new UsageError();
   if (command !== 'set-limit' && limitFlags) throw new UsageError();
   if (command !== 'add' && values['web-search']) throw new UsageError();
+  if (command !== 'add' && command !== 'set-expiry' && expiryFlags) throw new UsageError();
+
+  const now = new Date();
+  // none（無期限）は、変えるときだけ受け付ける。発行で無期限にするなら、指定しなければよい
+  const expiry = (allowNone: boolean): Date | null | undefined =>
+    values['expires-in'] !== undefined ? parseExpiry(values['expires-in'], 'in', now)
+    : values.expires === undefined ? undefined
+    : values.expires === 'none' && allowNone ? null
+    : parseExpiry(values.expires, 'at', now);
 
   const records = await readKeyFile(KEYS_PATH);
   switch (command) {
     case 'add': {
       if (name === undefined) throw new UsageError();
-      const result = addKey(records, name, { webSearch: values['web-search'] });
+      const expires = expiry(false);
+      const result = addKey(records, name, { webSearch: values['web-search'], now, ...(expires == null ? {} : { expires }) });
       await writeKeyFile(KEYS_PATH, result.records);
       const record = result.records.find((r) => r.name === name)!;
       if (json) return output({ schemaVersion: SCHEMA_VERSION, key: summary(record), secret: result.key });
@@ -72,8 +92,9 @@ async function main(argv: string[], json: boolean): Promise<void> {
       if (json) return output({ schemaVersion: SCHEMA_VERSION, keys: records.map(summary) });
       for (const r of records) {
         const l = summary(r).limits;
+        const expires = r.expires === undefined ? 'none' : isExpired(r, now) ? `${r.expires}(expired)` : r.expires;
         process.stdout.write(
-          `${r.name}\tcreated=${r.created}\tweb_search=${r.webSearch}\tfive_hour_usd=${l.fiveHourUsd ?? 'none'}\tweekly_usd=${l.weeklyUsd ?? 'none'}\n`,
+          `${r.name}\tcreated=${r.created}\tweb_search=${r.webSearch}\tfive_hour_usd=${l.fiveHourUsd ?? 'none'}\tweekly_usd=${l.weeklyUsd ?? 'none'}\texpires=${expires}\n`,
         );
       }
       return;
@@ -88,6 +109,16 @@ async function main(argv: string[], json: boolean): Promise<void> {
       const record = updated.find((r) => r.name === name)!;
       if (json) return output({ schemaVersion: SCHEMA_VERSION, key: summary(record) });
       process.stderr.write(`limits of key "${name}" updated.\n`);
+      return;
+    }
+    case 'set-expiry': {
+      const expires = expiry(true);
+      if (name === undefined || expires === undefined) throw new UsageError();
+      const updated = setExpiry(records, name, expires, now);
+      await writeKeyFile(KEYS_PATH, updated);
+      const record = updated.find((r) => r.name === name)!;
+      if (json) return output({ schemaVersion: SCHEMA_VERSION, key: summary(record) });
+      process.stderr.write(`expiry of key "${name}" ${record.expires === undefined ? 'removed' : `set to ${record.expires}`}.\n`);
       return;
     }
     default:

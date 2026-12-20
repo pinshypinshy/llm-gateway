@@ -3,9 +3,10 @@
 // ソケットとフォルダは本人だけが使える権限にする。管理画面（server-console）が問い合わせる。
 //
 //   GET    /keys                  キーの一覧
-//   POST   /keys                  発行 { name, webSearch }。キーそのものは、この応答に一度だけ入る
+//   POST   /keys                  発行 { name, webSearch, expires? }。キーそのものは、この応答に一度だけ入る
 //   DELETE /keys/<名前>            失効
 //   PUT    /keys/<名前>/limits     上限の変更 { fiveHourUsd?, weeklyUsd? }（null で上限なし。省略した枠は変えない）
+//   PUT    /keys/<名前>/expiry     使用期限の変更 { expires }（オフセット付きの ISO 8601。null で無期限）
 //   GET    /usage                 使用量（サーバーがメモリに持っている最新の値）
 //
 // 応答の形は、コマンドの --json と同じ（admin/json.ts）。
@@ -14,7 +15,7 @@ import { chmod, mkdir, rm } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { dirname } from 'node:path';
 import { z } from 'zod';
-import { addKey, KeyError, readKeyFile, revokeKey, setLimits, writeKeyFile, type KeyErrorCode } from '../auth/keys.ts';
+import { addKey, KeyError, parseExpiry, readKeyFile, revokeKey, setExpiry, setLimits, writeKeyFile, type KeyErrorCode } from '../auth/keys.ts';
 import type { UsageLedger } from '../usage/ledger.ts';
 import { keySummary, keyUsageJson, SCHEMA_VERSION, type ErrorCode, type JsonOutput } from './json.ts';
 
@@ -27,11 +28,13 @@ export interface AdminDeps {
 /** 本文の上限。管理の操作は小さいので、大きいものは受け付けない */
 const MAX_BODY_BYTES = 16 * 1024;
 
-const AddBody = z.strictObject({ name: z.string(), webSearch: z.boolean().default(false) });
+// 期限は日時だけを受け付ける。期間で指定したいときは、呼び出し元が日時にして送る
+const AddBody = z.strictObject({ name: z.string(), webSearch: z.boolean().default(false), expires: z.string().nullable().default(null) });
 const limit = z.number().nullable().optional();
 const LimitsBody = z.strictObject({ fiveHourUsd: limit, weeklyUsd: limit });
+const ExpiryBody = z.strictObject({ expires: z.string().nullable() });
 
-const STATUS: Record<KeyErrorCode, number> = { invalid_name: 400, invalid_limit: 400, already_exists: 409, not_found: 404 };
+const STATUS: Record<KeyErrorCode, number> = { invalid_name: 400, invalid_limit: 400, invalid_expiry: 400, already_exists: 409, not_found: 404 };
 
 class RequestError extends Error {
   readonly status: number;
@@ -55,7 +58,7 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
 
   async function route(req: IncomingMessage): Promise<{ status: number; body: JsonOutput }> {
     const path = new URL(req.url ?? '/', 'http://admin').pathname;
-    const keyPath = /^\/keys\/([^/]+)(\/limits)?$/.exec(path);
+    const keyPath = /^\/keys\/([^/]+)(\/limits|\/expiry)?$/.exec(path);
     if (req.method === 'GET' && path === '/keys') {
       const records = await readKeyFile(deps.keysPath);
       return { status: 200, body: { schemaVersion: SCHEMA_VERSION, keys: records.map(keySummary) } };
@@ -69,7 +72,12 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
     if (req.method === 'POST' && path === '/keys') {
       const body = parse(AddBody, await readBody(req));
       return serial(async () => {
-        const result = addKey(await readKeyFile(deps.keysPath), body.name, { webSearch: body.webSearch });
+        const at = now();
+        const result = addKey(await readKeyFile(deps.keysPath), body.name, {
+          webSearch: body.webSearch,
+          now: at,
+          ...(body.expires === null ? {} : { expires: parseExpiry(body.expires, 'at', at) }),
+        });
         await writeKeyFile(deps.keysPath, result.records);
         const record = result.records.find((r) => r.name === body.name)!;
         return { status: 201, body: { schemaVersion: SCHEMA_VERSION, key: keySummary(record), secret: result.key } };
@@ -90,6 +98,17 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
           ...(body.fiveHourUsd === undefined ? {} : { fiveHourUsd: body.fiveHourUsd }),
           ...(body.weeklyUsd === undefined ? {} : { weeklyUsd: body.weeklyUsd }),
         });
+        await writeKeyFile(deps.keysPath, updated);
+        return { status: 200, body: { schemaVersion: SCHEMA_VERSION, key: keySummary(updated.find((r) => r.name === name)!) } };
+      });
+    }
+    if (req.method === 'PUT' && keyPath !== null && keyPath[2] === '/expiry') {
+      const name = decodeURIComponent(keyPath[1]!);
+      const body = parse(ExpiryBody, await readBody(req));
+      return serial(async () => {
+        const at = now();
+        const expires = body.expires === null ? null : parseExpiry(body.expires, 'at', at);
+        const updated = setExpiry(await readKeyFile(deps.keysPath), name, expires, at);
         await writeKeyFile(deps.keysPath, updated);
         return { status: 200, body: { schemaVersion: SCHEMA_VERSION, key: keySummary(updated.find((r) => r.name === name)!) } };
       });

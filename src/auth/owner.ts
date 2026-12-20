@@ -4,7 +4,7 @@
 
 import { timingSafeEqual } from 'node:crypto';
 import type { Caller } from '../core/types.ts';
-import { hashKey, type KeyLimits, type KeyRecord } from './keys.ts';
+import { hashKey, isExpired, type KeyLimits, type KeyRecord } from './keys.ts';
 
 /**
  * モデル提供元のキーやログイン用トークンの接頭辞。
@@ -23,7 +23,9 @@ export type AuthFailure =
 
 export type AuthResult =
   | { readonly ok: true; readonly owner: Owner }
-  | { readonly ok: false; readonly reason: AuthFailure };
+  | { readonly ok: false; readonly reason: AuthFailure }
+  /** 発行したキーと一致したが、使用期限を過ぎている。キーを持っている人にだけ分かるので、名前と期限を返してよい */
+  | { readonly ok: false; readonly reason: 'expired'; readonly keyName: string; readonly expires: string };
 
 export class Owner implements Caller {
   /** オブジェクトリテラルで Owner の形を真似できないようにする */
@@ -41,7 +43,7 @@ export class Owner implements Caller {
     this.limits = record.limits;
   }
 
-  static authenticate(presented: string | undefined, keys: readonly KeyRecord[]): AuthResult {
+  static authenticate(presented: string | undefined, keys: readonly KeyRecord[], now: Date): AuthResult {
     if (presented === undefined || presented === '') return { ok: false, reason: 'missing' };
     if (presented.startsWith(PROVIDER_CREDENTIAL_PREFIX)) return { ok: false, reason: 'provider_credential' };
 
@@ -51,6 +53,8 @@ export class Owner implements Caller {
     for (const k of keys) {
       if (timingSafeEqual(digest, Buffer.from(k.sha256, 'hex')) && matched === undefined) matched = k;
     }
-    return matched === undefined ? { ok: false, reason: 'invalid' } : { ok: true, owner: new Owner(matched) };
+    if (matched === undefined) return { ok: false, reason: 'invalid' };
+    if (isExpired(matched, now)) return { ok: false, reason: 'expired', keyName: matched.name, expires: matched.expires! };
+    return { ok: true, owner: new Owner(matched) };
   }
 }

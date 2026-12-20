@@ -280,9 +280,18 @@ interface Backend<C extends Caller> {
 
 - 32バイトの乱数から作り、`lgw-` の接頭辞を付ける。漏れたときに何のキーか分かり、モデル提供元のトークンとも見分けやすくするため
 - 発行時に一度だけ表示し、保存するのは SHA-256 のハッシュだけにする
-- 発行・失効・一覧はコマンドで行う：`llm-gateway keys add <名前> [--web-search]`、`keys revoke <名前>`、`keys list`（いまは `node src/cli.ts keys …` で動かす）。`--json` を付けると、プログラムが読む形で出力する（下の「管理画面からの操作」）
+- 発行・失効・一覧はコマンドで行う：`llm-gateway keys add <名前> [--web-search] [--expires <日時> | --expires-in <期間>]`、`keys revoke <名前>`、`keys list`（いまは `node src/cli.ts keys …` で動かす）。`--json` を付けると、プログラムが読む形で出力する（下の「管理画面からの操作」）
 - キーの名前は、記録に残すので、英小文字・数字・ハイフンの32文字までにする
-- キーのファイル（`~/.config/llm-gateway/keys.toml`）は、設定のファイルと分ける。キーごとに、名前、ハッシュ、作った日時、Web 検索を許可するかを持つ
+- キーのファイル（`~/.config/llm-gateway/keys.toml`）は、設定のファイルと分ける。キーごとに、名前、ハッシュ、作った日時、Web 検索を許可するか、使用期限を持つ
+- 使用期限：キーごとに、使えなくなる日時を `keys.toml` の `expires` に書く。省略でき、省略したキーは無期限。決まった期間だけ使うキーを、失効させ忘れても止まるようにするため
+  - 発行のときに付け、`keys set-expiry <名前> (--expires <日時|none> | --expires-in <期間>)` で変える。`none` で無期限にする。キーのファイルの読み直しで、すぐに効く
+  - 日時は、オフセット付きの ISO 8601（`2027-01-31T00:00+09:00`）だけを受け付ける。オフセットがないと、どの時刻帯か決められないため。秒と小数は省ける。期間は、今からの時間数か日数（`12h`、`30d`）。ファイルには UTC の日時だけを書く
+  - 過ぎた日時は、打ち間違いとみなして断る（`invalid_expiry`）。すぐ止めたいときは `revoke` を使う
+  - 読めない期限が書かれたファイルは、壊れているものとして扱う。黙って無期限にしないため。手で書くときは、TOML の日時の型ではなく、文字列（`expires = "2027-01-31T00:00+09:00"`）で書く
+  - 期限の時刻ちょうどから使えない。どのリクエストも、受けたときに確かめるので、作業の途中の続き（ツールの結果）も止まる
+  - 期限を過ぎたキーには、401（`authentication_error`）と、期限切れであることと期限の日時を書いた文を返す（利用者が決めた）。発行したキーと一致したときだけ分かるので、キーを持っていない人には、期限切れのキーがあることは漏れない。記録には、キーの名前と `rejectReason: "key_expired"` を残す
+  - 期限切れは、認証の失敗に数えない（利用者が決めた）。期限に気づかずに使い続ける本人のクライアントが、接続元ごと締め出されないようにするため。発行したキーと一致しているので、キーを当てようとする試みではない
+  - 期限を過ぎたキーは、キーのファイルに残す（利用者が決めた）。一覧に期限切れと出し、`set-expiry` で延ばせる。消すのは今までどおり `revoke` で行う。サーバーがキーのファイルを書かないようにするため
 - キーのファイルの変更は、動いているサーバーが、起動し直さずに反映する（`src/auth/key-source.ts`）
   - リクエストのたびに、ファイルの inode・更新時刻・大きさを確かめ、変わっていたら読み直す。書くときは一時ファイルから置き換えるので、inode が変わる
   - 読み直したファイルが壊れていたら、前のキーを使い続け、警告（`keys_reload_failed`）を記録する。同じ状態のファイルについては1回だけ記録する。読み直せたときは `keys_reloaded` とキーの数を記録する（キーの名前は書かない）
@@ -331,9 +340,11 @@ interface Backend<C extends Caller> {
 
 - 窓口：`~/.local/state/llm-gateway/admin.sock`（`config.toml` の `[admin]` の `socket` で変えられる）。ソケットの上で HTTP を話す
   - `GET /keys`：一覧
-  - `POST /keys`：発行。本文は `{"name","webSearch"}`
+  - `POST /keys`：発行。本文は `{"name","webSearch","expires"}`。`expires` は省略でき、省略か `null` で無期限
   - `DELETE /keys/<名前>`：失効
   - `PUT /keys/<名前>/limits`：上限の変更。本文は `{"fiveHourUsd","weeklyUsd"}`。`null` で上限をなくし、省略した枠は変えない
+  - `PUT /keys/<名前>/expiry`：使用期限の変更。本文は `{"expires"}`。`null` で無期限にする
+  - 期限は、オフセット付きの ISO 8601 の日時だけを受け付ける。期間（`30d`）で指定したいときは、呼び出し元が日時にして送る
   - `GET /usage`：使用量。サーバーがメモリに持っている最新の値を返す
 - 守り
   - TCP のポートではないので、Cloudflare Tunnel からは届かない。外に出ているサーバーに管理の入口を足さない、という14章の判断は、TCP の窓口についてのもので、これとは両立する
@@ -341,13 +352,13 @@ interface Backend<C extends Caller> {
   - 本文は 16KB まで。知らない項目は 400 で断る。発行の応答には `cache-control: no-store` を付ける
   - 起動時に、前に落ちたときのソケットのファイルが残っていれば消してから待ち受ける
 - キーのファイルを書き換える操作は、窓口の中で1つずつ順に行う。手でコマンドを打つのと重なると、片方の変更が失われうる（ロックはかけない）。重なることはまれなので、受け入れる
-- 応答の形は、コマンドの `--json` と同じ（`src/admin/json.ts` で共有する）。形を変えるときは `schemaVersion` を上げる
-  - 発行：`{"schemaVersion":1,"key":{…},"secret":"lgw-…"}`。`secret` がキーそのもので、このとき一度だけ出る
-  - 失効：`{"schemaVersion":1,"revoked":"<名前>"}`
-  - 一覧：`{"schemaVersion":1,"keys":[{"name","created","webSearch","limits"}, …]}`。ハッシュは出さない。`limits` は `{"fiveHourUsd","weeklyUsd"}` で、上限のない枠は `null`
-  - 上限の変更：`{"schemaVersion":1,"key":{…}}`（一覧の1件と同じ形）
-  - 使用量：`{"schemaVersion":1,"now","usage":[{"name","created","fiveHour","weekly","hourly"}, …]}`。いまあるキーだけを出す。`fiveHour`・`weekly` は `{"start","resetsAt","limitUsd","totals"}`（5時間の枠が始まっていなければ `start` と `resetsAt` は `null`）。`totals` は `{"costUsd","input","cacheRead","cacheWrite5m","cacheWrite1h","output","requests"}`。`hourly` は1時間ごとの `{"hour", …totals}`（古い順、使った時間だけ、35日分）
-  - 失敗：`{"schemaVersion":1,"error":{"code","message"}}`。`code` は `invalid_name`・`already_exists`・`not_found`・`invalid_limit`（断った理由）、`usage`（使い方の誤り）、`failed`（ファイルの読み書きの失敗など）。窓口の状態コードは 400・409・404・500、コマンドの終了コードは、使い方の誤りが 2、ほかの失敗が 1
+- 応答の形は、コマンドの `--json` と同じ（`src/admin/json.ts` で共有する）。形を変えるときは `schemaVersion` を上げる。server-console は知らない項目を断る形（`z.strictObject`）で読むので、項目を足すだけでも上げる。いまは 2（使用期限の `expires` を足した）
+  - 発行：`{"schemaVersion":2,"key":{…},"secret":"lgw-…"}`。`secret` がキーそのもので、このとき一度だけ出る
+  - 失効：`{"schemaVersion":2,"revoked":"<名前>"}`
+  - 一覧：`{"schemaVersion":2,"keys":[{"name","created","webSearch","limits","expires"}, …]}`。ハッシュは出さない。`limits` は `{"fiveHourUsd","weeklyUsd"}` で、上限のない枠は `null`。`expires` は UTC の ISO 8601 の日時で、無期限なら `null`。期限を過ぎたかどうかは出さない（呼び出し元が今の時刻と比べる）
+  - 上限・使用期限の変更：`{"schemaVersion":2,"key":{…}}`（一覧の1件と同じ形）
+  - 使用量：`{"schemaVersion":2,"now","usage":[{"name","created","fiveHour","weekly","hourly"}, …]}`。いまあるキーだけを出す。`fiveHour`・`weekly` は `{"start","resetsAt","limitUsd","totals"}`（5時間の枠が始まっていなければ `start` と `resetsAt` は `null`）。`totals` は `{"costUsd","input","cacheRead","cacheWrite5m","cacheWrite1h","output","requests"}`。`hourly` は1時間ごとの `{"hour", …totals}`（古い順、使った時間だけ、35日分）
+  - 失敗：`{"schemaVersion":2,"error":{"code","message"}}`。`code` は `invalid_name`・`already_exists`・`not_found`・`invalid_limit`・`invalid_expiry`（断った理由）、`usage`（使い方の誤り）、`failed`（ファイルの読み書きの失敗など）。窓口の状態コードは 400・409・404・500、コマンドの終了コードは、使い方の誤りが 2、ほかの失敗が 1
 - コマンドは、出力を書いたら `process.exit` を呼ばず、`process.exitCode` で終わる。POSIX ではパイプへの書き込みが非同期で、`process.exit` で終わると出力が切れるおそれがある（Node.js の文書の process の「A note on process I/O」）
 - server-console にコマンドを起動させる形をやめた理由：server-console は、画面収録の許可を持つ起動用アプリを通して動き、その子プロセスにも許可が届く（server-console の設計書の観察による。Apple の文書では確かめていない）。コマンドとそのライブラリが、画面を撮れる立場で動いてしまう
 

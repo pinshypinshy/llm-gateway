@@ -80,7 +80,7 @@ export function createApp(deps: AppDeps): App {
 
     const log: { -readonly [K in keyof RequestLog]?: RequestLog[K] } = { event: 'request', path };
     try {
-      const owner = await authenticate(req, listener);
+      const owner = await authenticate(req, listener, log);
       log.keyName = owner.keyName;
 
       if (req.method === 'GET' && path === '/v1/models') {
@@ -112,13 +112,19 @@ export function createApp(deps: AppDeps): App {
     }
   }
 
-  async function authenticate(req: IncomingMessage, listener: Listener): Promise<Owner> {
+  async function authenticate(req: IncomingMessage, listener: Listener, log: { keyName?: string }): Promise<Owner> {
     const client = clientId(req, listener);
     if (failures.isBlocked(client)) {
       throw new ApiError(429, 'rate_limit_error', 'Too many authentication failures.', Math.ceil(deps.config.auth.failureWindowMs / 1000));
     }
-    const result = Owner.authenticate(presentedKey(req), await deps.keys());
+    const result = Owner.authenticate(presentedKey(req), await deps.keys(), now());
     if (result.ok) return result.owner;
+    if (result.reason === 'expired') {
+      // 期限切れは数えない。期限に気づかずに使い続ける本人のクライアントが、接続元ごと締め出されないようにするため。
+      // 発行したキーと一致しているので、キーを当てようとする試みではない
+      log.keyName = result.keyName;
+      throw new ApiError(401, 'authentication_error', `This API key expired at ${result.expires}.`, undefined, 'key_expired');
+    }
     // キーを送ってこなかった要求は数えない。Claude Code は、つながるかを確かめるために、キーなしで /api/hello を何度も呼ぶ。
     // これを数えると、普通に使っているだけで上限に達して締め出される。キーを当てようとする者は必ずキーを送るので、守りは弱まらない
     if (result.reason !== 'missing') failures.recordFailure(client);

@@ -79,5 +79,5 @@ test('usage で、いまあるキーの枠ごとの使用量と1時間ごとの�
   assert.equal(list[0]?.fiveHour.totals.costUsd, 0.5);
   assert.equal(list[0]?.weekly.totals.costUsd, 0.5);
   assert.equal(list[0]?.hourly.length, 1);
-  assert.equal(used.out['schemaVersion'], 1);
+  assert.equal(used.out['schemaVersion'], 2);
 });

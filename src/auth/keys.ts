@@ -13,7 +13,7 @@ export const KEY_PREFIX = 'lgw-';
 export const KEY_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 /** 発行・失効を断った理由。`keys … --json` の出力で、呼び出し元（管理画面）が見分けるのに使う */
-export type KeyErrorCode = 'invalid_name' | 'already_exists' | 'not_found' | 'invalid_limit';
+export type KeyErrorCode = 'invalid_name' | 'already_exists' | 'not_found' | 'invalid_limit' | 'invalid_expiry';
 
 export class KeyError extends Error {
   readonly code: KeyErrorCode;
@@ -34,6 +34,8 @@ export interface KeyRecord {
   readonly webSearch: boolean;
   /** 使用量の上限。API の料金に換算した USD。ないものは上限なし（設計書9章「使用量と上限」） */
   readonly limits: KeyLimits;
+  /** 使用期限（ISO 8601）。この時刻からは使えない。ないものは無期限（設計書9章「キー」） */
+  readonly expires?: string;
 }
 
 export interface KeyLimits {
@@ -53,6 +55,8 @@ const KeyFileSchema = z.strictObject({
         web_search: z.boolean(),
         limit_five_hour_usd: z.number().min(0).optional(),
         limit_weekly_usd: z.number().min(0).optional(),
+        // 読めない期限は、ファイルが壊れているものとして扱う（黙って無期限にしない）
+        expires: z.string().refine((t) => parseIsoDateTime(t) !== undefined, 'not an ISO 8601 date and time with an offset').optional(),
       }),
     )
     .default([]),
@@ -77,6 +81,7 @@ export function parseKeyFile(text: string): KeyRecord[] {
       ...(k.limit_five_hour_usd === undefined ? {} : { fiveHourUsd: k.limit_five_hour_usd }),
       ...(k.limit_weekly_usd === undefined ? {} : { weeklyUsd: k.limit_weekly_usd }),
     },
+    ...(k.expires === undefined ? {} : { expires: parseIsoDateTime(k.expires)!.toISOString() }),
   }));
   const names = new Set<string>();
   for (const r of records) {
@@ -96,6 +101,7 @@ export function serializeKeyFile(records: readonly KeyRecord[]): string {
       web_search: r.webSearch,
       ...(r.limits.fiveHourUsd === undefined ? {} : { limit_five_hour_usd: r.limits.fiveHourUsd }),
       ...(r.limits.weeklyUsd === undefined ? {} : { limit_weekly_usd: r.limits.weeklyUsd }),
+      ...(r.expires === undefined ? {} : { expires: r.expires }),
     })),
   }) + '\n';
 }
@@ -124,19 +130,22 @@ export async function writeKeyFile(path: string, records: readonly KeyRecord[]):
 export function addKey(
   records: readonly KeyRecord[],
   name: string,
-  options: { readonly webSearch: boolean; readonly now?: Date },
+  options: { readonly webSearch: boolean; readonly expires?: Date; readonly now?: Date },
 ): { records: KeyRecord[]; key: string } {
+  const now = options.now ?? new Date();
   if (!KEY_NAME_PATTERN.test(name)) {
     throw new KeyError('invalid_name', 'key name must be 1-32 characters of a-z, 0-9 and "-", starting with a letter or digit');
   }
   if (records.some((r) => r.name === name)) throw new KeyError('already_exists', `key "${name}" already exists`);
+  if (options.expires !== undefined) checkExpiry(options.expires, now);
   const key = generateKey();
   const record: KeyRecord = {
     name,
     sha256: hashKey(key),
-    created: (options.now ?? new Date()).toISOString(),
+    created: now.toISOString(),
     webSearch: options.webSearch,
     limits: {},
+    ...(options.expires === undefined ? {} : { expires: options.expires.toISOString() }),
   };
   return { records: [...records, record], key };
 }
@@ -165,4 +174,59 @@ export function setLimits(
       limits: { ...(five === undefined ? {} : { fiveHourUsd: five }), ...(week === undefined ? {} : { weeklyUsd: week }) },
     };
   });
+}
+
+/** 使用期限を変える。null は無期限にする */
+export function setExpiry(records: readonly KeyRecord[], name: string, expires: Date | null, now: Date = new Date()): KeyRecord[] {
+  if (!records.some((r) => r.name === name)) throw new KeyError('not_found', `key "${name}" does not exist`);
+  if (expires !== null) checkExpiry(expires, now);
+  return records.map((r) => {
+    if (r.name !== name) return r;
+    const { expires: _old, ...rest } = r;
+    return expires === null ? rest : { ...rest, expires: expires.toISOString() };
+  });
+}
+
+/** 期限が来て使えないか。期限の時刻ちょうどから使えない */
+export function isExpired(record: KeyRecord, now: Date): boolean {
+  return record.expires !== undefined && Date.parse(record.expires) <= now.getTime();
+}
+
+/**
+ * コマンドで受け取った期限を読む。
+ * 日時は、オフセット付きの ISO 8601（`2027-01-31T00:00+09:00`、`…Z`）だけを受け付ける。オフセットがないと、どの時刻帯か決められないため。
+ * 期間は、今からの時間数か日数（`12h`、`30d`）。
+ */
+export function parseExpiry(text: string, kind: 'at' | 'in', now: Date = new Date()): Date {
+  if (kind === 'in') {
+    const m = /^([1-9][0-9]{0,5})([hd])$/.exec(text);
+    if (m === null) throw new KeyError('invalid_expiry', 'a duration must be a whole number of hours or days, such as 12h or 30d');
+    return new Date(now.getTime() + Number(m[1]) * (m[2] === 'h' ? 3_600_000 : 86_400_000));
+  }
+  const at = parseIsoDateTime(text);
+  if (at === undefined) {
+    throw new KeyError('invalid_expiry', 'an expiry must be an ISO 8601 date and time with an offset, such as 2027-01-31T00:00+09:00');
+  }
+  return at;
+}
+
+/**
+ * オフセット付きの ISO 8601 の日時を読む。秒と小数は省ける。
+ * Date.parse は 2月30日を3月2日に繰り上げて読むので、日付と時刻が実在するかを自分で確かめる
+ */
+export function parseIsoDateTime(text: string): Date | undefined {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(?:Z|([+-])(\d{2}):(\d{2}))$/.exec(text);
+  if (m === null) return undefined;
+  const [y, mo, d, h, mi, s = 0, ms = 0] = [m[1], m[2], m[3], m[4], m[5], m[6], m[7]?.padEnd(3, '0')].map((v) => (v === undefined ? undefined : Number(v))) as number[];
+  const offset = m[8] === undefined ? 0 : (m[8] === '-' ? -1 : 1) * (Number(m[9]) * 60 + Number(m[10]));
+  if (h! > 23 || mi! > 59 || s > 59 || Number(m[9] ?? 0) > 23 || Number(m[10] ?? 0) > 59) return undefined;
+  const day = new Date(Date.UTC(y!, mo! - 1, d!));
+  if (day.getUTCFullYear() !== y || day.getUTCMonth() !== mo! - 1 || day.getUTCDate() !== d) return undefined;
+  return new Date(Date.UTC(y!, mo! - 1, d!, h!, mi!, s, ms) - offset * 60_000);
+}
+
+/** 過ぎた期限は、打ち間違いとみなして断る。すぐ止めたいときは revoke を使う */
+function checkExpiry(expires: Date, now: Date): void {
+  if (Number.isNaN(expires.getTime())) throw new KeyError('invalid_expiry', 'the expiry is not a valid date');
+  if (expires.getTime() <= now.getTime()) throw new KeyError('invalid_expiry', 'the expiry must be in the future');
 }
