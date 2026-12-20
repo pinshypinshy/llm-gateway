@@ -117,7 +117,7 @@ launchctl kickstart -k gui/$(id -u)/<ラベル>     # 起動し直す（コー�
 ## 外に公開する
 
 - ポートは開けず、Cloudflare Tunnel を通す。`cloudflared` の転送先は、Tunnel の転送先のポート（`tunnel_port`）にする
-- 認証の失敗の回数は接続元ごとに数える。Tunnel の転送先のポートでだけ、`CF-Connecting-IP` を接続元として信用する
+- 認証の失敗の回数は接続元ごとに数える。キーを送ってこない要求は数えない（Claude Code はキーなしで `/api/hello` を呼ぶ）。Tunnel の転送先のポートでだけ、`CF-Connecting-IP` を接続元として信用する
 
 ## クライアントの Claude Code をつなぐ
 

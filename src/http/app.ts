@@ -119,7 +119,9 @@ export function createApp(deps: AppDeps): App {
     }
     const result = Owner.authenticate(presentedKey(req), await deps.keys());
     if (result.ok) return result.owner;
-    failures.recordFailure(client);
+    // キーを送ってこなかった要求は数えない。Claude Code は、つながるかを確かめるために、キーなしで /api/hello を何度も呼ぶ。
+    // これを数えると、普通に使っているだけで上限に達して締め出される。キーを当てようとする者は必ずキーを送るので、守りは弱まらない
+    if (result.reason !== 'missing') failures.recordFailure(client);
     throw new ApiError(401, 'authentication_error', AUTH_MESSAGES[result.reason]);
   }
 

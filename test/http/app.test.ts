@@ -91,6 +91,17 @@ describe('認証', () => {
     assert.equal(both.status, 401);
   });
 
+  test('キーを送ってこない要求は、認証の失敗に数えない', async () => {
+    // Claude Code がつながるかを確かめる /api/hello は、キーを付けずに何度も届く
+    for (let i = 0; i < 5; i++) {
+      const res = await fetch(app.directUrl + '/api/hello');
+      assert.equal(res.status, 401);
+    }
+    backend.enqueue(...textReply('ok'));
+    const ok = await post('/v1/messages', body());
+    assert.equal(ok.status, 200);
+  });
+
   test('失敗が上限に達した接続元は 429。Tunnel のポートだけ CF-Connecting-IP で分ける', async () => {
     const wrong = { 'x-api-key': 'lgw-wrong' };
     // Tunnel のポート：接続元ごとに数える
