@@ -30,6 +30,21 @@ export interface RequestLog {
    * 会話の中身は入らない。クライアントが何を送ってきて断られたかを、あとから調べるため（設計書10章「記録」）
    */
   readonly rejectReason?: string;
+  /** 要求の大きさの内訳。数だけで、中身や名前は入らない */
+  readonly size?: RequestSize;
+}
+
+/**
+ * 要求の大きさの内訳。どの部分（会話・指示・ツール）が大きいかを、あとから調べるため（設計書10章「記録」）。
+ * 文字数は、その部分を JSON にしたときの長さ
+ */
+export interface RequestSize {
+  readonly bodyChars: number;
+  readonly messages: number;
+  readonly messageChars: number;
+  readonly systemChars: number;
+  readonly tools: number;
+  readonly toolChars: number;
 }
 
 export interface WarningLog {

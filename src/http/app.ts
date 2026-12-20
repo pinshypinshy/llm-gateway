@@ -13,7 +13,7 @@ import type { ClientFiles } from './client-files.ts';
 import { clientId, presentedKey, type Listener } from './auth.ts';
 import { ApiError, fromBackendError, internalError } from './errors.ts';
 import { UsageCollector, type Logger, type RequestLog } from './log.ts';
-import { parseMessagesRequest, readJsonBody } from './request.ts';
+import { measureRequest, parseMessagesRequest, readJsonBody } from './request.ts';
 import type { Admission, UsageLedger } from '../usage/ledger.ts';
 
 /** 同時ターン数の上限を超えたときの retry-after（秒） */
@@ -129,7 +129,11 @@ export function createApp(deps: AppDeps): App {
     owner: Owner,
     log: { -readonly [K in keyof RequestLog]?: RequestLog[K] },
   ): Promise<void> {
-    const parsed = parseMessagesRequest(await readJsonBody(req, deps.config.limits.maxBodyBytes));
+    const raw = await readJsonBody(req, deps.config.limits.maxBodyBytes);
+    // 断る要求でも大きさは残すので、検査の前に数える
+    const size = measureRequest(raw);
+    if (size !== undefined) log.size = size;
+    const parsed = parseMessagesRequest(raw);
     log.model = parsed.model;
     log.stream = parsed.stream;
     const route = deps.config.models.find((m) => m.id === parsed.model);

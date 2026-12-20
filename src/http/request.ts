@@ -4,6 +4,7 @@
 import type { BetaMessageParam, BetaTextBlockParam } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import type { IncomingMessage } from 'node:http';
 import { z } from 'zod';
+import type { RequestSize } from '../core/log.ts';
 import type { ChatRequest, ClientTool, Effort } from '../core/types.ts';
 import { ApiError } from './errors.ts';
 
@@ -168,6 +169,24 @@ export async function readJsonBody(req: IncomingMessage, maxBytes: number): Prom
   } catch {
     throw invalid('Request body is not valid JSON.');
   }
+}
+
+/**
+ * 要求の大きさの内訳を数える（設計書10章「記録」）。数だけを返し、中身は返さない。
+ * 検査の前に呼ぶので、形が崩れた本文でも例外を出さない
+ */
+export function measureRequest(raw: unknown): RequestSize | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const body = raw as Record<string, unknown>;
+  const chars = (v: unknown): number => (v === undefined ? 0 : (JSON.stringify(v)?.length ?? 0));
+  return {
+    bodyChars: chars(body),
+    messages: Array.isArray(body['messages']) ? body['messages'].length : 0,
+    messageChars: chars(body['messages']),
+    systemChars: chars(body['system']),
+    tools: Array.isArray(body['tools']) ? body['tools'].length : 0,
+    toolChars: chars(body['tools']),
+  };
 }
 
 /** 本文の検査で断る。文は llm-gateway が作るもの（項目の名前や場所）で、会話の中身を入れないので、理由として記録に残す */

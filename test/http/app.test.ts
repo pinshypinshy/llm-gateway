@@ -147,6 +147,25 @@ describe('検証', () => {
     assert.ok(!JSON.stringify(app.logs).includes('secret-conversation-text'));
   });
 
+  test('要求の大きさの内訳は数だけが記録に残る', async () => {
+    const tool = { ...exampleTool, name: 'secret_tool_name' };
+    const payload = JSON.parse(body({ system: 'secret-system-text', tools: [tool] })) as Record<string, unknown>;
+    backend.enqueue(...textReply('ok'));
+    await post('/v1/messages', JSON.stringify(payload));
+    const entry = app.logs.findLast((e): e is RequestLog => e.event === 'request');
+    assert.deepEqual(entry?.size, {
+      bodyChars: JSON.stringify(payload).length,
+      messages: (payload['messages'] as unknown[]).length,
+      messageChars: JSON.stringify(payload['messages']).length,
+      systemChars: JSON.stringify('secret-system-text').length,
+      tools: 1,
+      toolChars: JSON.stringify([tool]).length,
+    });
+    const text = JSON.stringify(app.logs);
+    assert.ok(!text.includes('secret-system-text'));
+    assert.ok(!text.includes('secret_tool_name'));
+  });
+
   test('CLI に渡せない項目は無視し、モデル名を対応表で変え、system をブロックにそろえる', async () => {
     backend.enqueue(...textReply('ok'));
     const res = await post('/v1/messages', body({ temperature: 0.5, top_k: 3, system: '例の指示', output_config: { effort: 'low' } }));
