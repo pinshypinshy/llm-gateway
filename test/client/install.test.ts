@@ -3,6 +3,8 @@
 // Windows 用は Windows でしか動かないので、ここでは PowerShell 7 で構文と決まりごとを確かめ、動作は実際の Windows で確かめる。
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createServer, type Server } from 'node:http';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -68,22 +70,84 @@ test('public_url を設定していなければ、配らない', async () => {
   }
 });
 
-/** 疑似端末の中で install.sh を動かす。lines は、キーを聞かれるたびに打ち込む行 */
-async function runInstall(lines: readonly string[]): Promise<{ ok: boolean; out: string }> {
+/**
+ * 疑似端末の中で install.sh を動かす。lines は、キーを聞かれるたびに打ち込む行。
+ * downloads を渡さなければ、claude は入っている扱いにする（ダウンロードしない）。
+ * 渡せば、claude がない状態で、その URL から Claude Code を入れさせる
+ */
+async function runInstall(lines: readonly string[], downloads?: string): Promise<{ ok: boolean; out: string }> {
   const script = join(home, 'install.sh');
   await writeFile(script, await (await fetch(`${app.directUrl}/install`)).text());
-  // claude は入っている扱いにする（本物のインストーラは呼ばない）
   const fakeBin = join(home, 'fake-bin');
   await mkdir(fakeBin, { recursive: true });
-  await writeFile(join(fakeBin, 'claude'), '#!/bin/sh\nexit 0\n');
-  await chmod(join(fakeBin, 'claude'), 0o755);
+  if (downloads === undefined) {
+    await writeFile(join(fakeBin, 'claude'), '#!/bin/sh\nexit 0\n');
+    await chmod(join(fakeBin, 'claude'), 0o755);
+  }
   const helper = join(import.meta.dirname, '../helpers/pty-run.py');
   return new Promise((resolve) => {
     execFile('python3', [helper, 'Key for llm-gateway', JSON.stringify(lines), '/bin/sh', script], {
-      env: { HOME: home, SHELL: '/bin/zsh', PATH: `${fakeBin}:/usr/bin:/bin` },
+      env: {
+        HOME: home, SHELL: '/bin/zsh', PATH: `${fakeBin}:/usr/bin:/bin:/usr/sbin`,
+        ...(downloads === undefined ? {} : { LLM_GATEWAY_CLAUDE_DOWNLOADS: downloads }),
+      },
     }, (error, stdout) => resolve({ ok: error === null, out: stdout }));
   });
 }
+
+/**
+ * Claude Code の配布元の代わり。最新版の番号、チェックサムの一覧、本体（install で ~/.local/bin/claude に自分を写すだけのスクリプト）を返す。
+ * IPv4 でだけ待つので、IPv6 での試しは失敗し、IPv4 が選ばれる
+ */
+async function startReleases(options: { badChecksum?: boolean } = {}): Promise<{ url: string; server: Server }> {
+  const binary = '#!/bin/sh\n[ "$1" = install ] && mkdir -p "$HOME/.local/bin" && cp "$0" "$HOME/.local/bin/claude"\n';
+  const sum = createHash('sha256').update(options.badChecksum ? 'other' : binary).digest('hex');
+  const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+  const server = createServer((req, res) => {
+    if (req.url === '/latest') return void res.end('9.9.9\n');
+    if (req.url === '/9.9.9/manifest.json') {
+      const entry = { checksum: sum, size: binary.length };
+      return void res.end(JSON.stringify({ version: '9.9.9', platforms: { [`darwin-${arch}`]: entry, 'win32-x64': entry } }));
+    }
+    if (req.url === `/9.9.9/darwin-${arch}/claude` || req.url === '/9.9.9/win32-x64/claude.exe') return void res.end(binary);
+    res.statusCode = 404;
+    res.end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+  // 名前で呼ぶ。IPv6 では ::1 を探して断られ、IPv4 の 127.0.0.1 だけがつながる
+  return { url: `http://localhost:${port}`, server };
+}
+
+test('Mac：Claude Code がなければ、速い方の経路でダウンロードし、確かめてから入れる', async () => {
+  const releases = await startReleases();
+  try {
+    const r = await runInstall([keys.plainKey], releases.url);
+    assert.equal(r.ok, true, r.out);
+    assert.match(r.out, /\[1\/4\] Claude Code/);
+    assert.match(r.out, /Using IPv4/);
+    assert.match(r.out, /Downloading Claude Code 9\.9\.9/);
+    assert.match(r.out, /Installed\./);
+    assert.equal((await stat(join(home, '.local/bin/claude'))).mode & 0o111, 0o111);
+    // ダウンロードしたファイルは消す
+    assert.deepEqual(await readdir(join(home, '.claude/downloads')), []);
+  } finally {
+    releases.server.close();
+  }
+});
+
+test('Mac：チェックサムが合わなければ、何も入れずに止まる', async () => {
+  const releases = await startReleases({ badChecksum: true });
+  try {
+    const r = await runInstall([keys.plainKey], releases.url);
+    assert.equal(r.ok, false);
+    assert.match(r.out, /checksum mismatch/);
+    await assert.rejects(stat(join(home, '.local/bin/claude')));
+    await assert.rejects(stat(join(home, '.claude/settings.json')));
+  } finally {
+    releases.server.close();
+  }
+});
 
 test('Mac：キーを聞いて確かめ、保存し、切り替えのコマンドを置いて経由にする。もう一度動かしても壊れない', async () => {
   const conf = join(home, '.config/llm-gateway');
@@ -138,6 +202,117 @@ const hasPwsh = (() => {
     return false;
   }
 })();
+
+/**
+ * install.ps1 の Install-Claude を、PowerShell 7 の中で取り出して動かす（Windows でしか動かない部分を、できるだけ確かめるため）。
+ * curl.exe の代わりに、NUL を /dev/null に読み替えて本物の curl を呼ぶスクリプトを使う。
+ * ダウンロードした本体（スクリプト）は実行できるようにしておく（Windows では .exe なので要らない）
+ */
+async function runInstallClaudePs1(downloads: string): Promise<{ ok: boolean; out: string; result: string }> {
+  const fakeBin = join(home, 'fake-curl');
+  await mkdir(fakeBin, { recursive: true });
+  const curlExe = join(fakeBin, 'curl.exe');
+  await writeFile(curlExe, `#!/bin/bash
+args=(); out=''; prev=''
+for a in "$@"; do
+  [ "$prev" = -o ] && out="$a"
+  prev="$a"
+  [ "$a" = NUL ] && a=/dev/null
+  args+=("$a")
+done
+/usr/bin/curl "\${args[@]}"; code=$?
+[ -n "$out" ] && [ "$out" != NUL ] && [ -f "$out" ] && chmod +x "$out"
+exit $code
+`);
+  await chmod(curlExe, 0o755);
+  const script = join(CLIENT_DIR, 'install.ps1');
+  const command = `
+    $ErrorActionPreference = 'Stop'
+    $env:USERPROFILE = '${home}'
+    $env:PROCESSOR_ARCHITECTURE = 'AMD64'
+    $downloads = '${downloads}'
+    $curl = Get-Command '${curlExe}'
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile('${script}', [ref]$null, [ref]$null)
+    foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+      . ([scriptblock]::Create($f.Extent.Text))
+    }
+    $r = Install-Claude
+    "RESULT=$r"`;
+  return new Promise((resolve) => {
+    execFile(pwsh, ['-NoProfile', '-NonInteractive', '-Command', command], { env: { HOME: home, PATH: '/usr/bin:/bin' } }, (error, stdout, stderr) => {
+      const out = stdout + stderr;
+      resolve({ ok: error === null, out, result: /RESULT=(\S+)/.exec(stdout)?.[1] ?? '' });
+    });
+  });
+}
+
+test('Windows：Install-Claude は速い方の経路でダウンロードし、確かめてから入れる。合わなければ入れない', { skip: hasPwsh ? false : 'pwsh が見つからない' }, async () => {
+  const good = await startReleases();
+  try {
+    const r = await runInstallClaudePs1(good.url);
+    assert.equal(r.result, 'True', r.out);
+    assert.match(r.out, /Using IPv4/);
+    assert.match(r.out, /Downloading Claude Code 9\.9\.9/);
+    assert.equal((await stat(join(home, '.local/bin/claude'))).isFile(), true);
+    assert.deepEqual(await readdir(join(home, '.claude/downloads')), []);
+  } finally {
+    good.server.close();
+  }
+  await rm(join(home, '.local'), { recursive: true, force: true });
+  const bad = await startReleases({ badChecksum: true });
+  try {
+    const r = await runInstallClaudePs1(bad.url);
+    assert.equal(r.result, 'False', r.out);
+    assert.match(r.out, /checksum mismatch/);
+    await assert.rejects(stat(join(home, '.local/bin/claude')));
+  } finally {
+    bad.server.close();
+  }
+});
+
+/** 切り替えのコマンド（Mac 用か Windows 用）を、テスト用の HOME で動かす */
+function runSwitch(kind: 'jxa' | 'ps1', args: readonly string[], extraPath: string): Promise<{ code: number; out: string }> {
+  const [cmd, pre] = kind === 'jxa'
+    ? ['osascript', ['-l', 'JavaScript', join(CLIENT_DIR, 'llm-gateway')]]
+    : [pwsh, ['-NoProfile', '-NonInteractive', '-File', join(CLIENT_DIR, 'llm-gateway.ps1')]];
+  return new Promise((resolve) => {
+    execFile(cmd, [...pre, ...args], {
+      env: { HOME: home, USERPROFILE: home, PATH: `${extraPath}:${join(home, '.local/bin')}:/usr/bin:/bin` },
+    }, (error, stdout, stderr) => resolve({ code: error === null ? 0 : (error.code as number), out: stdout + stderr }));
+  });
+}
+
+for (const kind of ['jxa', 'ps1'] as const) {
+  const name = kind === 'jxa' ? 'Mac' : 'Windows';
+  test(`${name}：doctor は各段階を確かめ、問題がなければ終了コード 0。キーが通らなければ NG と直し方を出す。キーは表示しない`, { skip: kind === 'ps1' && !hasPwsh ? 'pwsh が見つからない' : false }, async () => {
+    const fakeBin = join(home, 'fake-bin');
+    await mkdir(fakeBin, { recursive: true });
+    for (const n of ['claude', 'claude.exe']) {
+      await writeFile(join(fakeBin, n), '#!/bin/sh\necho 9.9.9\n');
+      await chmod(join(fakeBin, n), 0o755);
+    }
+    const conf = join(home, '.config/llm-gateway');
+    await mkdir(conf, { recursive: true });
+    await writeFile(join(conf, 'gateway.key'), `${keys.plainKey}\n`);
+    assert.equal((await runSwitch(kind, ['on', app.directUrl], fakeBin)).code, 0);
+
+    const good = await runSwitch(kind, ['doctor'], fakeBin);
+    assert.equal(good.code, 0, good.out);
+    assert.match(good.out, /OK {2}Claude Code: .*\(9\.9\.9\)/);
+    assert.match(good.out, /OK {2}Switch: on/);
+    assert.match(good.out, /OK {2}Gateway reachable/);
+    assert.match(good.out, /OK {2}Key: accepted/);
+    assert.match(good.out, /Everything looks fine/);
+    assert.ok(!good.out.includes(keys.plainKey));
+
+    await writeFile(join(conf, 'gateway.key'), 'lgw-revoked\n');
+    const bad = await runSwitch(kind, ['doctor'], fakeBin);
+    assert.equal(bad.code, 1, bad.out);
+    assert.match(bad.out, /NG {2}Key: not accepted/);
+    assert.match(bad.out, /-> the key may have been revoked/);
+    assert.ok(!bad.out.includes('lgw-revoked'));
+  });
+}
 
 test('Windows 用のファイルは ASCII だけで書く（5.1 は BOM のない .ps1 をシステムの文字コードで読む）', async () => {
   for (const name of ['install.ps1', 'llm-gateway.ps1']) {

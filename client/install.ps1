@@ -2,7 +2,10 @@
 #
 #   irm https://<gateway>/install.ps1 | iex        (in PowerShell)
 #
-# 1. Install Claude Code with the official installer if it is missing, and put %USERPROFILE%\.local\bin on the user PATH.
+# 1. Install Claude Code if it is missing, and put %USERPROFILE%\.local\bin on the user PATH. The steps are those of the
+#    official installer (https://claude.ai/install.ps1), with progress shown and the faster of IPv4 and IPv6 chosen:
+#    the official one shows nothing while it downloads about 300 MB, and some networks are very slow over one of them.
+#    Without curl.exe (Windows 10 before 1803), it falls back to the official installer.
 # 2. Ask for the key issued for this machine, and check it against the gateway.
 # 3. Save the key to %USERPROFILE%\.config\llm-gateway\gateway.key.
 # 4. Install the switch command (llm-gateway on|off|status) and turn it on.
@@ -30,29 +33,105 @@
   $keyFile = Join-Path $conf 'gateway.key'
   $utf8 = New-Object System.Text.UTF8Encoding($false)
 
-  # 1. Claude Code. The official installer runs in its own PowerShell, so nothing it does can close this window.
+  # Where Claude Code is downloaded from. Tests point it at a local server.
+  $downloads = 'https://downloads.claude.ai/claude-code-releases'
+  if ($env:LLM_GATEWAY_CLAUDE_DOWNLOADS) { $downloads = $env:LLM_GATEWAY_CLAUDE_DOWNLOADS }
+  $curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+
+  function MB([double]$Bytes) { '{0:N1}' -f ($Bytes / 1MB) }
+
+  # Bytes per second over one address family (-4 or -6), from the first few MB of the file.
+  # A failed connection gives 0; a slow one is cut off after a few seconds and still gives its speed.
+  function Speed([string]$Family, [string]$From) {
+    $out = & $curl.Source $Family -s -o NUL -r 0-2999999 --connect-timeout 4 --max-time 6 -w '%{speed_download}' $From
+    $n = [long]0
+    if ([long]::TryParse((("$out" -split '[.,]')[0]).Trim(), [ref]$n)) { return $n }
+    return [long]0
+  }
+
+  # Returns $true when Claude Code was installed; on failure, says why and returns $false.
+  function Install-Claude {
+    $arch = $env:PROCESSOR_ARCHITECTURE
+    if ($env:PROCESSOR_ARCHITEW6432) { $arch = $env:PROCESSOR_ARCHITEW6432 }
+    if ($arch -eq 'ARM64') { $platform = 'win32-arm64' } elseif ($arch -eq 'AMD64') { $platform = 'win32-x64' } else {
+      Problem 'Claude Code needs 64-bit Windows.'; return $false
+    }
+
+    Say '  Checking the latest version...'
+    $version = ((& $curl.Source -fsSL --connect-timeout 10 --max-time 60 "$downloads/latest") -join '').Trim()
+    if ($LASTEXITCODE -ne 0) { Problem "could not reach $downloads. Check the internet connection."; return $false }
+    if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([-+.][0-9A-Za-z.-]+)?$') { Problem 'got an unexpected answer for the latest version.'; return $false }
+    $text = (& $curl.Source -fsSL --connect-timeout 10 --max-time 60 "$downloads/$version/manifest.json") -join "`n"
+    if ($LASTEXITCODE -ne 0) { Problem 'could not get the list of checksums.'; return $false }
+    $entry = (ConvertFrom-Json $text).platforms.$platform
+    if ($null -eq $entry -or "$($entry.checksum)" -notmatch '^[0-9a-f]{64}$') { Problem "no checksum for $platform in the list."; return $false }
+    $url = "$downloads/$version/$platform/claude.exe"
+
+    Say '  Choosing the faster connection (IPv4 or IPv6)...'
+    $v4 = Speed '-4' $url
+    $v6 = Speed '-6' $url
+    if ($v4 -eq 0 -and $v6 -eq 0) { Problem "could not download from $downloads. Check the internet connection."; return $false }
+    if ($v4 -ge $v6) { $family = '-4'; $name = 'IPv4' } else { $family = '-6'; $name = 'IPv6' }
+    Say "  IPv4: $(MB $v4) MB/s, IPv6: $(MB $v6) MB/s. Using $name."
+
+    Say "  Downloading Claude Code $version ($(MB ([double]$entry.size)) MB)..."
+    $dir = Join-Path $env:USERPROFILE '.claude\downloads'
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $file = Join-Path $dir "claude-$version-$platform.exe"
+    # --speed-limit/--speed-time: give up if it almost stops for a minute, instead of hanging with no end
+    & $curl.Source $family -fL --progress-bar --retry 2 --speed-limit 1024 --speed-time 60 -o $file $url
+    if ($LASTEXITCODE -ne 0) {
+      Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+      Problem 'the download failed or stalled. Run this again; if it keeps failing, send the messages above to whoever manages the gateway.'
+      return $false
+    }
+    Say '  Checking the file...'
+    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLower() -ne $entry.checksum) {
+      Remove-Item -LiteralPath $file -Force
+      Problem 'the downloaded file is damaged or not the official one (checksum mismatch). Nothing was installed. Run this again.'
+      return $false
+    }
+    Say '  Installing...'
+    # Out-Host: the installer's own messages go to the screen, not into this function's return value
+    & $file install | Out-Host
+    $code = $LASTEXITCODE
+    Start-Sleep -Seconds 1
+    Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+    if ($code -ne 0) { Problem "Claude Code's installer failed (exit code $code). See the messages above."; return $false }
+    return $true
+  }
+
+  # 1. Claude Code
+  Say '[1/4] Claude Code'
   $claudeExe = Join-Path $bin 'claude.exe'
   if ((Get-Command claude -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $claudeExe)) {
-    Say 'Claude Code is already installed.'
+    Say '  Already installed.'
   } else {
-    Say 'Installing Claude Code with the official installer...'
-    & powershell -NoProfile -ExecutionPolicy Bypass -Command 'irm https://claude.ai/install.ps1 | iex'
+    if ($null -ne $curl) {
+      if (-not (Install-Claude)) { return }
+    } else {
+      # The official installer runs in its own PowerShell, so nothing it does can close this window
+      Say '  Installing with the official installer. It shows nothing while it downloads about 300 MB; this can take several minutes...'
+      & powershell -NoProfile -ExecutionPolicy Bypass -Command 'irm https://claude.ai/install.ps1 | iex'
+    }
     if (-not (Test-Path -LiteralPath $claudeExe) -and -not (Get-Command claude -ErrorAction SilentlyContinue)) {
       Problem 'Claude Code was not installed. See the messages above.'; return
     }
+    Say '  Installed.'
   }
 
-  # The official installer does not change PATH. Add ~/.local/bin to the user PATH, and to this window's.
+  # The installer does not change PATH. Add ~/.local/bin to the user PATH, and to this window's.
   $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
   if ($null -eq $userPath) { $userPath = '' }
   $parts = @($userPath.Split(';') | Where-Object { $_ -ne '' })
   if ($parts -notcontains $bin) {
     [Environment]::SetEnvironmentVariable('Path', (@($parts) + $bin) -join ';', 'User')
-    Say 'Added %USERPROFILE%\.local\bin to your PATH.'
+    Say '  Added %USERPROFILE%\.local\bin to your PATH.'
   }
   if (@($env:Path.Split(';')) -notcontains $bin) { $env:Path = "$env:Path;$bin" }
 
   # 2. The key. Typed characters are not shown.
+  Say '[2/4] Key'
   while ($true) {
     $secure = Read-Host -AsSecureString 'Key for llm-gateway (lgw-...)'
     $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
@@ -75,6 +154,7 @@
   }
 
   # 3. Save the key. Other .key files are set aside, because the switch command uses the only one there.
+  Say '[3/4] Saving the key'
   New-Item -ItemType Directory -Force -Path $conf | Out-Null
   $stamp = Get-Date -Format 'yyyyMMddHHmmss'
   Get-ChildItem -LiteralPath $conf -File | Where-Object { $_.Name.EndsWith('.key') -and $_.FullName -ne $keyFile } | ForEach-Object {
@@ -87,6 +167,7 @@
 
   # 4. The switch command. The .ps1 stays out of PATH (PowerShell would pick it before the .cmd, and the default
   # execution policy blocks scripts); the .cmd in PATH starts it with -ExecutionPolicy Bypass.
+  Say '[4/4] Turning it on'
   $ps1 = Join-Path $conf 'llm-gateway.ps1'
   try {
     Invoke-WebRequest -UseBasicParsing -Uri "$Url/client/llm-gateway.ps1" -OutFile "$ps1.tmp"

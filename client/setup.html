@@ -119,7 +119,7 @@
       </li>
       <li>
         <strong>ターミナルに貼り付けて実行する</strong>
-        ターミナルの窓をクリックしてから <kbd>⌘ command</kbd> + <kbd>V</kbd> で貼り付け、<kbd>return</kbd> を押します。Claude Code が入っていなければ、ここで自動で入ります（数分かかることがあります）。
+        ターミナルの窓をクリックしてから <kbd>⌘ command</kbd> + <kbd>V</kbd> で貼り付け、<kbd>return</kbd> を押します。Claude Code が入っていなければ、ここで自動で入ります。約300MB をダウンロードするので、回線によっては数分かかります。進み具合は <code>#</code> の棒と % で表示されます。
       </li>
       <li>
         <strong>キーを聞かれたら、貼り付けて return</strong>
@@ -151,7 +151,7 @@ Done. Open a new terminal and run: claude</pre>
       </li>
       <li>
         <strong>PowerShell に貼り付けて実行する</strong>
-        PowerShell の窓の中で<strong>右クリック</strong>すると貼り付けられます（<kbd>Ctrl</kbd> + <kbd>V</kbd> でも可）。そのあと <kbd>Enter</kbd> を押します。Claude Code が入っていなければ、ここで自動で入ります（数分かかることがあります）。
+        PowerShell の窓の中で<strong>右クリック</strong>すると貼り付けられます（<kbd>Ctrl</kbd> + <kbd>V</kbd> でも可）。そのあと <kbd>Enter</kbd> を押します。Claude Code が入っていなければ、ここで自動で入ります。約300MB をダウンロードするので、回線によっては数分かかります。進み具合は <code>#</code> の棒と % で表示されます。
       </li>
       <li>
         <strong>キーを聞かれたら、貼り付けて Enter</strong>
@@ -287,14 +287,26 @@ Done. Open a new terminal and run: claude</pre>
     <div class="acc-body">
   <table>
     <tr><th>表示</th><th>原因と対処</th></tr>
+    <tr><td>Claude Code のダウンロードの <code>#</code> の棒がほとんど進まない</td><td>回線が混んでいるか、遅くなっています。セットアップは、IPv4 と IPv6 という2つの経路のうち速い方を自動で選びますが、それでも遅いことがあります。窓は閉じずに待ってください。1分ほどまったく進まないと、自動で止まります（次の行）</td></tr>
+    <tr><td><code>the download failed or stalled</code></td><td>ダウンロードが失敗したか、止まりました。少し待ってから、セットアップのコマンドをもう一度実行してください。何度やってもだめなら、表示された文をそのまま管理している人に送ってください</td></tr>
+    <tr><td><code>checksum mismatch</code></td><td>ダウンロードしたファイルが壊れていました。何も入れていないので安全です。もう一度実行してください</td></tr>
     <tr><td><code>That does not look like a key</code></td><td>貼り付けたものがキーではありません。<code>lgw-</code> で始まる文字列を、最初から最後までコピーし直してください</td></tr>
     <tr><td><code>The gateway did not accept this key</code></td><td>キーが間違っているか、使えなくなっています。もう一度貼り付けて、だめなら管理している人に確かめてください</td></tr>
     <tr><td><code>too many failed attempts</code></td><td>失敗が続いたので、しばらく受け付けなくなっています。10分ほど待ってから、もう一度実行してください</td></tr>
     <tr><td><code>could not check the key (HTTP …)</code></td><td>サーバーにつながりませんでした。インターネットにつながっているかを確かめ、少し待ってからやり直してください</td></tr>
     <tr><td><code>command not found: claude</code>（Mac）<br>「claude は認識されません」（Windows）</td><td>セットアップの後に窓を開き直していません。窓を閉じて、新しく開いてから実行してください</td></tr>
     <tr><td>Claude Code の中で <code>401</code> や <code>authentication</code> のエラー</td><td>キーが使えなくなっています。管理している人に新しいキーをもらい、セットアップのコマンドをもう一度実行してください</td></tr>
+    <tr><td>Claude Code の中で <code>429</code> と <code>Too many authentication failures</code></td><td>キーの入力の失敗が続いたので、その回線からの接続を10分ほど受け付けなくなっています。10分ほど待ってから、もう一度試してください。続くときは <code>llm-gateway doctor</code> の結果を管理している人に送ってください</td></tr>
     <tr><td>Claude Code の中で <code>429</code> や <code>usage limit</code></td><td>このキーで使える量の上限に達しました。表示された時刻になると、また使えます</td></tr>
   </table>
+  <h3>自分で確かめる（llm-gateway doctor）</h3>
+  <p>セットアップが終わったあとにうまくいかないときは、ターミナル（Windows は PowerShell）で次のコマンドを実行してください。つながるまでの各段階を確かめて、結果を1画面にまとめます。</p>
+  <div class="cmd"><code>llm-gateway doctor</code><button type="button">コピー</button></div>
+  <ul>
+    <li><code>OK</code> の行は問題ありません。<code>NG</code> の行の下に、直し方（<code>-&gt;</code> のあと）が出ます</li>
+    <li>全部 <code>OK</code> なら、最後に <code>Everything looks fine.</code> と出ます</li>
+    <li>直せないときは、<strong>この画面をそのまま</strong>管理している人に送ってください。キーは表示されないので、送っても大丈夫です</li>
+  </ul>
   <p class="muted">それでも直らないときは、表示された文をそのままコピーして、管理している人に送ってください。</p>
     </div>
   </details>

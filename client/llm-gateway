@@ -4,6 +4,7 @@
 //   llm-gateway on [URL]   経由にする。URL は初回だけ指定する（~/.config/llm-gateway/url に覚える）
 //   llm-gateway off        直接の接続に戻す
 //   llm-gateway status     今どちらかを表示する
+//   llm-gateway doctor     うまくいかないときに、つながるまでの各段階を確かめて、結果を1画面にまとめる（キーは表示しない）
 //
 // ~/.claude/settings.json のうち、llm-gateway のための項目だけを足したり消したりし、ほかの設定には触れない。
 // 足す前の値は ~/.config/llm-gateway/client-state.json に取っておき、off で元に戻す。
@@ -39,7 +40,8 @@ function run(argv) {
   if (command === 'on') return on(paths, arg);
   if (command === 'off') return off(paths);
   if (command === 'status') return status(paths);
-  fail('usage: llm-gateway on [URL] | off | status');
+  if (command === 'doctor') return doctor(paths, home);
+  fail('usage: llm-gateway on [URL] | off | status | doctor');
 }
 
 function on(paths, urlArg) {
@@ -99,6 +101,105 @@ function status(paths) {
   if (state === undefined) return 'off: connecting directly.';
   const url = isObject(settings.env) ? settings.env.ANTHROPIC_BASE_URL : undefined;
   return `on: going through ${url ?? '(ANTHROPIC_BASE_URL is missing; run llm-gateway on again)'}.`;
+}
+
+/**
+ * つながるまでの各段階を、上から順に確かめる。1つでも NG があれば終了コード 1。
+ * 表示する文は Windows 版（llm-gateway.ps1）と同じにする。キーそのものは表示しない
+ */
+function doctor(paths, home) {
+  const lines = [];
+  let bad = 0;
+  const ok = (text) => lines.push(`OK  ${text}`);
+  const ng = (text, hint) => { bad++; lines.push(`NG  ${text}`, `      -> ${hint}`); };
+  const info = (text) => lines.push(`--  ${text}`);
+
+  // 1. Claude Code が入っていて、PATH から呼べるか
+  const bin = `${home}/.local/bin`;
+  const pathDirs = (getenv('PATH') ?? '').split(':');
+  const claude = [...pathDirs, bin].map((d) => `${d}/claude`).find((p) => isExecutable(p));
+  if (claude === undefined) ng('Claude Code: not found', 'run the setup command again.');
+  else {
+    const version = runTool(claude, ['--version']);
+    ok(`Claude Code: ${claude} (${version.out.trim() || 'version unknown'})`);
+  }
+  if (pathDirs.includes(bin)) ok('PATH includes ~/.local/bin');
+  else ng('PATH does not include ~/.local/bin', 'open a new terminal window. If this stays, run the setup command again.');
+
+  // 2. 設定より強い環境変数がないか
+  const overriding = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL'].filter((n) => getenv(n));
+  if (overriding.length === 0) ok('No environment variables override the settings');
+  else ng(`Set in this terminal, and stronger than the settings: ${overriding.join(', ')}`, 'remove them from your shell profile (such as ~/.zshrc), then open a new terminal.');
+
+  // 3. 切り替えとキーのファイル
+  const url = (readFile(paths.url) ?? '').trim();
+  const keys = listDir(paths.ownDir).filter((n) => n.endsWith('.key'));
+  const keyFile = keys.length === 1 ? `${paths.ownDir}/${keys[0]}` : undefined;
+  if (keyFile !== undefined) ok(`Key file: ${keyFile}`);
+  else ng(`Key file: expected exactly one .key file in ${paths.ownDir}, found ${keys.length}`, 'run the setup command again.');
+  const state = readJson(paths.state);
+  if (state === undefined) info('Switch: off (Claude Code connects directly). To go through the gateway: llm-gateway on');
+  else {
+    const settings = readSettings(paths.settings);
+    const env = isObject(settings.env) ? settings.env : {};
+    const helperOk = keyFile !== undefined && settings.apiKeyHelper === `cat ${shellQuote(keyFile)}`;
+    if (url !== '' && env.ANTHROPIC_BASE_URL === url && helperOk) ok(`Switch: on, going through ${url}`);
+    else ng('Switch: on, but the settings do not match', 'run: llm-gateway on');
+  }
+
+  // 4. サーバーにつながるか、キーが通るか
+  if (url === '') ng('Gateway URL: not known', 'run the setup command again.');
+  else {
+    const health = curl(['-o', '/dev/null', '-w', '%{http_code}', `${url}/healthz`]);
+    if (health.out === '200') ok(`Gateway reachable: ${url}`);
+    else ng(`Gateway not reachable: ${url} (${health.out === '000' || health.out === '' ? 'no answer' : `HTTP ${health.out}`})`, 'check the internet connection. If it is fine, the gateway may be down: tell whoever manages it.');
+    if (keyFile !== undefined && health.out === '200') {
+      const key = (readFile(keyFile) ?? '').trim();
+      const res = curl(['-o', '/dev/null', '-w', '%{http_code}', '-H', '@-', `${url}/v1/models`], `x-api-key: ${key}\n`);
+      if (res.out === '200') ok('Key: accepted by the gateway');
+      else if (res.out === '401') ng('Key: not accepted by the gateway', 'the key may have been revoked or mistyped. Get a new key and run the setup command again.');
+      else if (res.out === '429') ng('Key: refused for now (too many failed attempts from this network)', 'wait about 10 minutes and try again.');
+      else ng(`Key: could not be checked (HTTP ${res.out || 'none'})`, 'try again later.');
+    }
+  }
+
+  lines.push('', bad === 0 ? 'Everything looks fine.' : 'If you cannot fix an NG line, send this whole screen to whoever manages the gateway (it does not show the key).');
+  const text = lines.join('\n');
+  if (bad > 0) {
+    $.NSFileHandle.fileHandleWithStandardOutput.writeData($(`${text}\n`).dataUsingEncoding($.NSUTF8StringEncoding));
+    $.exit(1);
+  }
+  return text;
+}
+
+/** curl を呼ぶ。input は標準入力に渡す（キーをコマンドの引数に載せず、ほかのプロセスから見えないようにする） */
+function curl(args, input) {
+  return runTool('/usr/bin/curl', ['-s', '--connect-timeout', '10', '--max-time', '20', ...args], input);
+}
+
+/** コマンドを動かし、終了コードと標準出力を返す。標準エラー出力は捨てる。run は osascript の入り口の名前なので使わない */
+function runTool(path, args, input) {
+  const task = $.NSTask.alloc.init;
+  task.executableURL = $.NSURL.fileURLWithPath(path);
+  task.arguments = $(args);
+  const out = $.NSPipe.pipe;
+  task.standardOutput = out;
+  task.standardError = $.NSFileHandle.fileHandleWithNullDevice;
+  const inPipe = input === undefined ? undefined : $.NSPipe.pipe;
+  task.standardInput = inPipe ?? $.NSFileHandle.fileHandleWithNullDevice;
+  if (!task.launchAndReturnError(null)) return { code: -1, out: '' };
+  if (inPipe !== undefined) {
+    inPipe.fileHandleForWriting.writeData($(input).dataUsingEncoding($.NSUTF8StringEncoding));
+    inPipe.fileHandleForWriting.closeFile;
+  }
+  const data = out.fileHandleForReading.readDataToEndOfFile;
+  task.waitUntilExit;
+  const text = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);
+  return { code: task.terminationStatus, out: text.isNil() ? '' : text.js };
+}
+
+function isExecutable(path) {
+  return $.NSFileManager.defaultManager.isExecutableFileAtPath(path);
 }
 
 /** 経由する前の値。値がなかった項目は null にする */

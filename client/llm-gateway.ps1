@@ -5,6 +5,7 @@
 #   llm-gateway on [URL]   go through the gateway. URL is needed only the first time (kept in ~/.config/llm-gateway/url)
 #   llm-gateway off        connect directly again
 #   llm-gateway status     show which one is in effect
+#   llm-gateway doctor     when something is wrong: check each step to the gateway and sum it up on one screen (no key shown)
 #
 # Only the llm-gateway entries of ~/.claude/settings.json are added or removed; nothing else is touched.
 # The values before `on` are kept in ~/.config/llm-gateway/client-state.json, and `off` puts them back.
@@ -202,6 +203,102 @@ function Invoke-Status($Paths) {
   return "on: going through $url."
 }
 
+# HTTP status of a GET, or 0 when there is no answer. The key goes in a header, never on a command line.
+function Get-Status([string]$Uri, [hashtable]$Headers) {
+  try {
+    $res = Invoke-WebRequest -UseBasicParsing -Uri $Uri -Headers $Headers -TimeoutSec 20
+    return [int]$res.StatusCode
+  } catch {
+    $response = $_.Exception.Response
+    if ($null -ne $response) { return [int]$response.StatusCode }
+    return 0
+  }
+}
+
+# Check each step, top to bottom. Exit code 1 when any line is NG.
+# The text is the same as the macOS version (client/llm-gateway). The key itself is never shown.
+function Invoke-Doctor($Paths, [string]$HomeDir) {
+  $lines = New-Object System.Collections.Generic.List[string]
+  $script:bad = 0
+  function OK([string]$Text) { $lines.Add("OK  $Text") }
+  function NG([string]$Text, [string]$Hint) { $script:bad++; $lines.Add("NG  $Text"); $lines.Add("      -> $Hint") }
+  function Info([string]$Text) { $lines.Add("--  $Text") }
+
+  # 1. Claude Code is installed and on PATH
+  $bin = Join-Path (Join-Path $HomeDir '.local') 'bin'
+  $claude = $null
+  $found = Get-Command claude -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($null -ne $found) { $claude = $found.Source }
+  elseif (Test-Path -LiteralPath (Join-Path $bin 'claude.exe')) { $claude = Join-Path $bin 'claude.exe' }
+  if ($null -eq $claude) { NG 'Claude Code: not found' 'run the setup command again.' }
+  else {
+    $version = ''
+    try { $version = ((& $claude --version 2>$null) -join ' ').Trim() } catch { $version = '' }
+    if ($version -eq '') { $version = 'version unknown' }
+    OK "Claude Code: $claude ($version)"
+  }
+  # Windows names it Path; PowerShell 7 on macOS (used for tests) has PATH, and there names are case-sensitive
+  $pathText = $env:Path
+  if ($null -eq $pathText) { $pathText = $env:PATH }
+  if ($null -eq $pathText) { $pathText = '' }
+  if (@($pathText.Split([IO.Path]::PathSeparator)) -contains $bin) { OK 'PATH includes ~/.local/bin' }
+  else { NG 'PATH does not include ~/.local/bin' 'open a new terminal window. If this stays, run the setup command again.' }
+
+  # 2. No environment variable stronger than the settings
+  $overriding = @(@('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL') | Where-Object { [Environment]::GetEnvironmentVariable($_) })
+  if ($overriding.Count -eq 0) { OK 'No environment variables override the settings' }
+  else { NG "Set in this terminal, and stronger than the settings: $($overriding -join ', ')" 'remove them from your environment variables (System Properties > Environment Variables), then open a new terminal.' }
+
+  # 3. The switch and the key file
+  $url = Read-Text $Paths.url
+  if ($null -eq $url) { $url = '' }
+  $url = $url.Trim()
+  $names = @()
+  if (Test-Path -LiteralPath $Paths.ownDir -PathType Container) {
+    $names = @(Get-ChildItem -LiteralPath $Paths.ownDir -File | Where-Object { $_.Name.EndsWith('.key') } | ForEach-Object { $_.Name })
+  }
+  $keyFile = $null
+  if ($names.Count -eq 1) { $keyFile = Join-Path $Paths.ownDir $names[0]; OK "Key file: $keyFile" }
+  else { NG "Key file: expected exactly one .key file in $($Paths.ownDir), found $($names.Count)" 'run the setup command again.' }
+  $state = Read-JsonObject $Paths.state
+  if ($null -eq $state) { Info 'Switch: off (Claude Code connects directly). To go through the gateway: llm-gateway on' }
+  else {
+    $settings = Read-Settings $Paths.settings
+    $base = $null
+    if ((Is-Object $settings.env) -and (Has $settings.env 'ANTHROPIC_BASE_URL')) { $base = $settings.env.ANTHROPIC_BASE_URL }
+    $helperOk = ($null -ne $keyFile) -and (Has $settings 'apiKeyHelper') -and ($settings.apiKeyHelper -eq (Key-Helper $keyFile))
+    if ($url -ne '' -and $base -eq $url -and $helperOk) { OK "Switch: on, going through $url" }
+    else { NG 'Switch: on, but the settings do not match' 'run: llm-gateway on' }
+  }
+
+  # 4. The gateway answers, and takes the key
+  if ($url -eq '') { NG 'Gateway URL: not known' 'run the setup command again.' }
+  else {
+    $health = Get-Status "$url/healthz" @{}
+    if ($health -eq 200) { OK "Gateway reachable: $url" }
+    else {
+      $why = "HTTP $health"
+      if ($health -eq 0) { $why = 'no answer' }
+      NG "Gateway not reachable: $url ($why)" 'check the internet connection. If it is fine, the gateway may be down: tell whoever manages it.'
+    }
+    if ($null -ne $keyFile -and $health -eq 200) {
+      $key = ([IO.File]::ReadAllText($keyFile)).Trim()
+      $code = Get-Status "$url/v1/models" @{ 'x-api-key' = $key }
+      $key = $null
+      if ($code -eq 200) { OK 'Key: accepted by the gateway' }
+      elseif ($code -eq 401) { NG 'Key: not accepted by the gateway' 'the key may have been revoked or mistyped. Get a new key and run the setup command again.' }
+      elseif ($code -eq 429) { NG 'Key: refused for now (too many failed attempts from this network)' 'wait about 10 minutes and try again.' }
+      else { NG "Key: could not be checked (HTTP $code)" 'try again later.' }
+    }
+  }
+
+  $lines.Add('')
+  if ($script:bad -eq 0) { $lines.Add('Everything looks fine.') }
+  else { $lines.Add('If you cannot fix an NG line, send this whole screen to whoever manages the gateway (it does not show the key).') }
+  Write-Output ($lines -join "`n")
+  if ($script:bad -gt 0) { exit 1 }
+}
+
 $homeDir = $env:USERPROFILE
 if (-not $homeDir) { Fail 'USERPROFILE is not set.' }
 $configDir = $env:CLAUDE_CONFIG_DIR
@@ -222,5 +319,6 @@ switch ($command) {
   'on' { Write-Output (Invoke-On $paths $arg) }
   'off' { Write-Output (Invoke-Off $paths) }
   'status' { Write-Output (Invoke-Status $paths) }
-  default { Fail 'usage: llm-gateway on [URL] | off | status' }
+  'doctor' { Invoke-Doctor $paths $homeDir }
+  default { Fail 'usage: llm-gateway on [URL] | off | status | doctor' }
 }

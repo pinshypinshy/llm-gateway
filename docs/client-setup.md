@@ -28,7 +28,7 @@ irm https://llm.example.com/install.ps1 | iex
 
 スクリプトがすること：
 
-1. Claude Code が入っていなければ、公式のインストーラで入れ、`~/.local/bin` を PATH に足す
+1. Claude Code が入っていなければ入れ、`~/.local/bin` を PATH に足す。手順は公式のインストーラと同じで、ダウンロードの進み具合を表示し、IPv4 と IPv6 のうち速い方を使う
 2. キーをサーバーで確かめ、`~/.config/llm-gateway/gateway.key` に保存する。前のキーのファイルは `.key.bak-<日時>` に名前を変えて残す
 3. 切り替えのコマンド `llm-gateway` を置き、経由する設定にする
 
@@ -40,6 +40,7 @@ irm https://llm.example.com/install.ps1 | iex
 llm-gateway off      # 直接の接続に戻す
 llm-gateway on       # 経由にする
 llm-gateway status   # 今どちらかを表示する
+llm-gateway doctor   # うまくいかないとき：つながるまでの各段階を確かめる（キーは表示しない）
 ```
 
 - 切り替えたら、Claude Code を起動し直す（動いているセッションには効かない）
