@@ -204,6 +204,37 @@ describe('検証', () => {
     assert.ok(!text.includes('secret_tool_name'));
   });
 
+  test('キャッシュの区切りの位置と、最後のメッセージの形が、数と決まった名前だけで記録に残る', async () => {
+    const system = [
+      { type: 'text', text: 'secret-system-a' },
+      { type: 'text', text: 'secret-system-b', cache_control: { type: 'ephemeral', ttl: '1h' } },
+    ];
+    const first = { type: 'text', text: 'secret-old-part', cache_control: { type: 'ephemeral' } };
+    const second = { type: 'text', text: 'secret-new-part' };
+    const unknown = { type: 'secret_block_type', x: 1 };
+    const payload = JSON.parse(body({ system, messages: [{ role: 'user', content: [first, second, unknown] }] })) as Record<string, unknown>;
+    backend.enqueue(...textReply('ok'));
+    await post('/v1/messages', JSON.stringify(payload));
+    const entry = app.logs.findLast((e): e is RequestLog => e.event === 'request');
+    const len = (v: unknown): number => JSON.stringify(v).length;
+    assert.deepEqual(entry?.layout, {
+      breakpoints: [
+        { part: 'system', block: 1, ttl: '1h', prefixChars: len(system) - 1 },
+        { part: 'messages', message: 0, block: 0, ttl: '5m', prefixChars: 2 + len(first) },
+      ],
+      lastMessage: {
+        role: 'user',
+        blocks: [
+          { type: 'text', chars: len(first), cache: '5m' },
+          { type: 'text', chars: len(second) },
+          { type: 'other', chars: len(unknown) },
+        ],
+      },
+    });
+    const text = JSON.stringify(app.logs);
+    for (const secret of ['secret-system', 'secret-old-part', 'secret-new-part', 'secret_block_type']) assert.ok(!text.includes(secret), secret);
+  });
+
   test('CLI に渡せない項目は無視し、モデル名を対応表で変え、system をブロックにそろえる', async () => {
     backend.enqueue(...textReply('ok'));
     const res = await post('/v1/messages', body({ temperature: 0.5, top_k: 3, system: '例の指示', output_config: { effort: 'low' } }));

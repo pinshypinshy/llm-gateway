@@ -4,7 +4,7 @@
 import type { BetaMessageParam, BetaTextBlockParam } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import type { IncomingMessage } from 'node:http';
 import { z } from 'zod';
-import type { RequestSize } from '../core/log.ts';
+import type { BlockShape, CacheBreakpoint, RequestLayout, RequestSize } from '../core/log.ts';
 import type { ChatRequest, ClientTool, Effort } from '../core/types.ts';
 import { ApiError } from './errors.ts';
 
@@ -187,6 +187,69 @@ export function measureRequest(raw: unknown): RequestSize | undefined {
     tools: Array.isArray(body['tools']) ? body['tools'].length : 0,
     toolChars: chars(body['tools']),
   };
+}
+
+const BLOCK_TYPES = new Set<BlockShape['type']>(['text', 'image', 'document', 'thinking', 'redacted_thinking', 'tool_use', 'tool_result']);
+/** 記録が膨らまないよう、区切りとブロックの数に上限を設ける（API の区切りは4つまで） */
+const MAX_BREAKPOINTS = 8;
+const MAX_BLOCKS = 32;
+
+/**
+ * キャッシュの区切りの位置と、最後のメッセージの形を数える（設計書10章「記録」）。数と決まった名前だけを返す。
+ * 検査の前に呼ぶので、形が崩れた本文でも例外を出さない
+ */
+export function measureLayout(raw: unknown): RequestLayout | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const body = raw as Record<string, unknown>;
+  const chars = (v: unknown): number => (v === undefined ? 0 : (JSON.stringify(v)?.length ?? 0));
+  const record = (v: unknown): Record<string, unknown> | undefined =>
+    typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+  const ttlOf = (v: unknown): CacheBreakpoint['ttl'] | undefined => {
+    const c = record(record(v)?.['cache_control']);
+    if (c === undefined) return undefined;
+    return c['ttl'] === undefined || c['ttl'] === '5m' ? '5m' : c['ttl'] === '1h' ? '1h' : 'other';
+  };
+  const breakpoints: CacheBreakpoint[] = [];
+  // part の中のブロックを順に見て、区切りの位置と、そこまでの文字数を数える。文字数は配列を JSON にしたときの長さに合わせる
+  const scan = (part: CacheBreakpoint['part'], blocks: unknown, message?: number, offset = 0): void => {
+    if (!Array.isArray(blocks)) return;
+    let prefix = offset + 1; // 「[」
+    blocks.forEach((b, i) => {
+      prefix += chars(b) + (i > 0 ? 1 : 0); // 「,」
+      const ttl = ttlOf(b);
+      if (ttl !== undefined && breakpoints.length < MAX_BREAKPOINTS) {
+        breakpoints.push({ part, ...(message === undefined ? {} : { message }), block: i, ttl, prefixChars: prefix });
+      }
+    });
+  };
+  scan('system', body['system']);
+  scan('tools', body['tools']);
+  const messages = Array.isArray(body['messages']) ? body['messages'] : [];
+  let offset = 1; // 「[」
+  messages.forEach((m, i) => {
+    const content = record(m)?.['content'];
+    // メッセージの中で content の前にある部分（role など）は数えないので、messages の区切りの位置はおおよその値になる
+    scan('messages', content, i, offset);
+    offset += chars(m) + 1;
+  });
+  const last = record(messages.at(-1));
+  if (last === undefined) return { breakpoints };
+  const role = last['role'] === 'user' || last['role'] === 'assistant' ? last['role'] : 'other';
+  const content = last['content'];
+  const blocks: BlockShape[] = typeof content === 'string'
+    ? [{ type: 'text', chars: chars(content) }]
+    : Array.isArray(content)
+      ? content.slice(0, MAX_BLOCKS).map((b) => {
+        const type = record(b)?.['type'];
+        const ttl = ttlOf(b);
+        return {
+          type: typeof type === 'string' && BLOCK_TYPES.has(type as BlockShape['type']) ? (type as BlockShape['type']) : 'other',
+          chars: chars(b),
+          ...(ttl === undefined ? {} : { cache: ttl }),
+        };
+      })
+      : [];
+  return { breakpoints, lastMessage: { role, blocks } };
 }
 
 /** 本文の検査で断る。文は llm-gateway が作るもの（項目の名前や場所）で、会話の中身を入れないので、理由として記録に残す */

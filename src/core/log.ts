@@ -32,6 +32,38 @@ export interface RequestLog {
   readonly rejectReason?: string;
   /** 要求の大きさの内訳。数だけで、中身や名前は入らない */
   readonly size?: RequestSize;
+  /** キャッシュの区切りの位置と、最後のメッセージの形。数と決まった名前だけで、中身は入らない */
+  readonly layout?: RequestLayout;
+}
+
+/**
+ * クライアントが付けたキャッシュの区切り（cache_control）の位置と、最後のメッセージのブロックの形（設計書10章「記録」）。
+ * llm-gateway は cache_control を CLI に渡さないので、クライアントがどこに区切りを置いているかを、あとから比べるため
+ */
+export interface RequestLayout {
+  /** 区切りのある場所。part の中での位置と、そこまでの文字数（part の始めから、JSON にしたときの長さ） */
+  readonly breakpoints: readonly CacheBreakpoint[];
+  /** 最後のメッセージのブロック。種類と文字数だけ */
+  readonly lastMessage?: { readonly role: 'user' | 'assistant' | 'other'; readonly blocks: readonly BlockShape[] };
+}
+
+export interface CacheBreakpoint {
+  readonly part: 'system' | 'tools' | 'messages';
+  /** messages のときの、メッセージの番号（0から） */
+  readonly message?: number;
+  /** ブロック（tools では、ツール）の番号（0から） */
+  readonly block: number;
+  /** ttl を書いていない区切りは 5m（API の既定） */
+  readonly ttl: '5m' | '1h' | 'other';
+  /** part の始めから、この区切りのブロックの終わりまでの文字数 */
+  readonly prefixChars: number;
+}
+
+export interface BlockShape {
+  /** 知らない種類は other にする（クライアントが送る値をそのまま書かない） */
+  readonly type: 'text' | 'image' | 'document' | 'thinking' | 'redacted_thinking' | 'tool_use' | 'tool_result' | 'other';
+  readonly chars: number;
+  readonly cache?: '5m' | '1h' | 'other';
 }
 
 /**

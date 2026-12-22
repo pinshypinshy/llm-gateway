@@ -13,7 +13,7 @@ import type { ClientFiles } from './client-files.ts';
 import { clientId, presentedKey, type Listener } from './auth.ts';
 import { ApiError, fromBackendError, internalError } from './errors.ts';
 import { UsageCollector, type Logger, type RequestLog } from './log.ts';
-import { measureRequest, parseMessagesRequest, readJsonBody } from './request.ts';
+import { measureLayout, measureRequest, parseMessagesRequest, readJsonBody } from './request.ts';
 import type { Admission, UsageLedger } from '../usage/ledger.ts';
 
 /** 同時ターン数の上限を超えたときの retry-after（秒） */
@@ -141,6 +141,8 @@ export function createApp(deps: AppDeps): App {
     // 断る要求でも大きさは残すので、検査の前に数える
     const size = measureRequest(raw);
     if (size !== undefined) log.size = size;
+    const layout = measureLayout(raw);
+    if (layout !== undefined) log.layout = layout;
     const parsed = parseMessagesRequest(raw);
     log.model = parsed.model;
     log.stream = parsed.stream;
