@@ -9,6 +9,7 @@ import type { Config } from '../../src/config.ts';
 import type { LogEntry } from '../../src/core/log.ts';
 import type { Backend } from '../../src/core/types.ts';
 import { createApp } from '../../src/http/app.ts';
+import type { CaptureRecord } from '../../src/http/capture.ts';
 import type { ClientFiles } from '../../src/http/client-files.ts';
 import { UsageLedger } from '../../src/usage/ledger.ts';
 import type { WeeklyReset } from '../../src/usage/windows.ts';
@@ -18,6 +19,8 @@ export interface TestApp {
   readonly tunnelUrl: string;
   readonly logs: LogEntry[];
   readonly usage: UsageLedger;
+  /** 印を付けたキーの中身の記録 */
+  readonly captures: CaptureRecord[];
   close(): Promise<void>;
 }
 
@@ -54,8 +57,10 @@ export async function startTestApp(options: {
 }): Promise<TestApp> {
   const logs: LogEntry[] = [];
   const usage = new UsageLedger(TEST_WEEKLY_RESET);
+  const captures: CaptureRecord[] = [];
   const app = createApp({
     usage,
+    capture: (r) => captures.push(r),
     ...(options.now === undefined ? {} : { now: options.now }),
     config: { ...TEST_CONFIG, ...options.config },
     keys: staticKeySource(options.keys),
@@ -71,6 +76,7 @@ export async function startTestApp(options: {
     tunnelUrl: tunnel.url,
     logs,
     usage,
+    captures,
     async close() {
       await Promise.all([direct, tunnel].map(({ server }) => {
         server.closeAllConnections();

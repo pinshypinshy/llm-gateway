@@ -35,12 +35,15 @@ export class Owner implements Caller {
   /** 使用量の帳簿で、同じ名前で発行し直したキーと見分けるのに使う */
   readonly keyCreated: string;
   readonly limits: KeyLimits;
+  /** 要求と応答を中身ごと残すか（設計書10章「中身の記録」） */
+  readonly capture: boolean;
 
   private constructor(record: KeyRecord) {
     this.keyName = record.name;
     this.webSearch = record.webSearch;
     this.keyCreated = record.created;
     this.limits = record.limits;
+    this.capture = record.capture === true;
   }
 
   static authenticate(presented: string | undefined, keys: readonly KeyRecord[], now: Date): AuthResult {

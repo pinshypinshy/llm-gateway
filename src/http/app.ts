@@ -9,6 +9,7 @@ import { BackendError } from '../core/errors.ts';
 import { TurnPool, type ActiveTurn } from '../core/turn-pool.ts';
 import type { Backend, ChatRequest, StreamEvent } from '../core/types.ts';
 import { MessageAccumulator } from './accumulate.ts';
+import type { CaptureSink } from './capture.ts';
 import type { ClientFiles } from './client-files.ts';
 import { clientId, presentedKey, type Listener } from './auth.ts';
 import { ApiError, fromBackendError, internalError } from './errors.ts';
@@ -29,6 +30,8 @@ export interface AppDeps {
   readonly logger: Logger;
   /** キーごとの使用量と上限（設計書9章「使用量と上限」）。省略できないので、上限を確かめない窓口は作れない */
   readonly usage: Pick<UsageLedger, 'admit' | 'record'>;
+  /** 印を付けたキーの要求と応答の書き出し先（設計書10章「中身の記録」）。省略できないので、印を黙って無視する窓口は作れない */
+  readonly capture: CaptureSink;
   /** キーなしで配るセットアップ用のファイル（パス → 中身）。設定に public_url がなければ省略 */
   readonly clientFiles?: ClientFiles;
   readonly pingIntervalMs?: number;
@@ -79,8 +82,10 @@ export function createApp(deps: AppDeps): App {
     }
 
     const log: { -readonly [K in keyof RequestLog]?: RequestLog[K] } = { event: 'request', path };
+    let owner: Owner | undefined;
+    const captured: Captured = {};
     try {
-      const owner = await authenticate(req, listener, log);
+      owner = await authenticate(req, listener, log);
       log.keyName = owner.keyName;
 
       if (req.method === 'GET' && path === '/v1/models') {
@@ -88,7 +93,7 @@ export function createApp(deps: AppDeps): App {
         log.status = 200;
         log.result = 'ok';
       } else if (req.method === 'POST' && path === '/v1/messages') {
-        await handleMessages(req, res, owner, log);
+        await handleMessages(req, res, owner, log, owner.capture ? captured : undefined);
       } else {
         // /v1/messages/count_tokens もここに来る。Claude Code は文字数での概算に切り替わる（設計書3章）
         throw new ApiError(404, 'not_found_error', 'Not found.');
@@ -98,17 +103,31 @@ export function createApp(deps: AppDeps): App {
       log.status = error.status;
       log.result = error.type;
       if (error.rejectReason !== undefined) log.rejectReason = error.rejectReason;
+      captured.error = error.toBody();
       if (!res.headersSent) sendError(res, error);
       else res.end();
     } finally {
-      deps.logger({
+      const entry: RequestLog = {
         ...(log as RequestLog),
         event: 'request',
         path,
         status: log.status ?? 500,
         result: log.result ?? 'api_error',
         durationMs: Math.round(performance.now() - started),
-      });
+      };
+      deps.logger(entry);
+      if (owner?.capture === true && req.method === 'POST' && path === '/v1/messages') {
+        deps.capture({
+          time: new Date().toISOString(),
+          keyName: owner.keyName,
+          status: entry.status,
+          result: entry.result,
+          durationMs: entry.durationMs,
+          ...(captured.request === undefined ? {} : { request: captured.request }),
+          ...(captured.response === undefined ? {} : { response: partialResult(captured.response) }),
+          ...(captured.error === undefined ? {} : { error: captured.error }),
+        });
+      }
     }
   }
 
@@ -136,8 +155,13 @@ export function createApp(deps: AppDeps): App {
     res: ServerResponse,
     owner: Owner,
     log: { -readonly [K in keyof RequestLog]?: RequestLog[K] },
+    captured: Captured | undefined,
   ): Promise<void> {
     const raw = await readJsonBody(req, deps.config.limits.maxBodyBytes);
+    if (captured !== undefined) {
+      captured.request = raw;
+      captured.response = new MessageAccumulator();
+    }
     // 断る要求でも大きさは残すので、検査の前に数える
     const size = measureRequest(raw);
     if (size !== undefined) log.size = size;
@@ -171,8 +195,8 @@ export function createApp(deps: AppDeps): App {
     let outcome: Outcome;
     try {
       outcome = parsed.stream
-        ? await streamTurn(res, turn, usage, pingIntervalMs)
-        : await respondWhole(res, turn, usage);
+        ? await streamTurn(res, turn, usage, pingIntervalMs, captured?.response)
+        : await respondWhole(res, turn, usage, captured?.response);
     } finally {
       // 失敗や切断で終わったリクエストも、そこまでに使った分を数える
       deps.usage.record(usageKey, now(), route.pricing, usage.calls);
@@ -214,11 +238,33 @@ const AUTH_MESSAGES: Record<AuthFailure, string> = {
 
 type Outcome = 'ok' | 'aborted';
 
+/** 中身の記録のために、1つの要求の間だけ持っておくもの */
+interface Captured {
+  request?: unknown;
+  response?: MessageAccumulator;
+  error?: unknown;
+}
+
+/** 始まる前に終わったときは、まとめるものがない */
+function partialResult(acc: MessageAccumulator): unknown {
+  try {
+    return acc.result();
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * ストリームで返す。ヘッダーは最初のイベントか ping まで送らない。
  * 始まる前の失敗（ログイン切れなど）を、状態コード付きで返せるようにするため。
  */
-async function streamTurn(res: ServerResponse, turn: ActiveTurn, usage: UsageCollector, pingIntervalMs: number): Promise<Outcome> {
+async function streamTurn(
+  res: ServerResponse,
+  turn: ActiveTurn,
+  usage: UsageCollector,
+  pingIntervalMs: number,
+  acc: MessageAccumulator | undefined,
+): Promise<Outcome> {
   let aborted = false;
   const onClose = (): void => {
     if (res.writableEnded) return;
@@ -250,6 +296,7 @@ async function streamTurn(res: ServerResponse, turn: ActiveTurn, usage: UsageCol
   try {
     for await (const event of turn.response()) {
       usage.push(event);
+      acc?.push(event);
       write(event.type, event);
     }
     res.end();
@@ -268,7 +315,12 @@ async function streamTurn(res: ServerResponse, turn: ActiveTurn, usage: UsageCol
   }
 }
 
-async function respondWhole(res: ServerResponse, turn: ActiveTurn, usage: UsageCollector): Promise<Outcome> {
+async function respondWhole(
+  res: ServerResponse,
+  turn: ActiveTurn,
+  usage: UsageCollector,
+  captureAcc: MessageAccumulator | undefined,
+): Promise<Outcome> {
   let aborted = false;
   const onClose = (): void => {
     if (res.writableEnded) return;
@@ -276,7 +328,7 @@ async function respondWhole(res: ServerResponse, turn: ActiveTurn, usage: UsageC
     void turn.abort();
   };
   res.on('close', onClose);
-  const acc = new MessageAccumulator();
+  const acc = captureAcc ?? new MessageAccumulator();
   try {
     for await (const event of turn.response() as AsyncIterable<StreamEvent>) {
       usage.push(event);

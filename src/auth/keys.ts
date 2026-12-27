@@ -36,6 +36,8 @@ export interface KeyRecord {
   readonly limits: KeyLimits;
   /** 使用期限（ISO 8601）。この時刻からは使えない。ないものは無期限（設計書9章「キー」） */
   readonly expires?: string;
+  /** 要求と応答を中身ごと残すか（設計書10章「中身の記録」）。ないものは残さない */
+  readonly capture?: boolean;
 }
 
 export interface KeyLimits {
@@ -57,6 +59,7 @@ const KeyFileSchema = z.strictObject({
         limit_weekly_usd: z.number().min(0).optional(),
         // 読めない期限は、ファイルが壊れているものとして扱う（黙って無期限にしない）
         expires: z.string().refine((t) => parseIsoDateTime(t) !== undefined, 'not an ISO 8601 date and time with an offset').optional(),
+        capture: z.boolean().optional(),
       }),
     )
     .default([]),
@@ -82,6 +85,7 @@ export function parseKeyFile(text: string): KeyRecord[] {
       ...(k.limit_weekly_usd === undefined ? {} : { weeklyUsd: k.limit_weekly_usd }),
     },
     ...(k.expires === undefined ? {} : { expires: parseIsoDateTime(k.expires)!.toISOString() }),
+    ...(k.capture === true ? { capture: true } : {}),
   }));
   const names = new Set<string>();
   for (const r of records) {
@@ -102,6 +106,7 @@ export function serializeKeyFile(records: readonly KeyRecord[]): string {
       ...(r.limits.fiveHourUsd === undefined ? {} : { limit_five_hour_usd: r.limits.fiveHourUsd }),
       ...(r.limits.weeklyUsd === undefined ? {} : { limit_weekly_usd: r.limits.weeklyUsd }),
       ...(r.expires === undefined ? {} : { expires: r.expires }),
+      ...(r.capture === true ? { capture: true } : {}),
     })),
   }) + '\n';
 }
@@ -184,6 +189,16 @@ export function setExpiry(records: readonly KeyRecord[], name: string, expires: 
     if (r.name !== name) return r;
     const { expires: _old, ...rest } = r;
     return expires === null ? rest : { ...rest, expires: expires.toISOString() };
+  });
+}
+
+/** 要求と応答を中身ごと残すかを変える */
+export function setCapture(records: readonly KeyRecord[], name: string, on: boolean): KeyRecord[] {
+  if (!records.some((r) => r.name === name)) throw new KeyError('not_found', `key "${name}" does not exist`);
+  return records.map((r) => {
+    if (r.name !== name) return r;
+    const { capture: _old, ...rest } = r;
+    return on ? { ...rest, capture: true } : rest;
   });
 }
 

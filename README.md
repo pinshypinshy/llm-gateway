@@ -70,6 +70,8 @@ node src/cli.ts keys list                          # 一覧（ハッシュは出
 node src/cli.ts keys revoke <名前>                 # 失効
 node src/cli.ts keys set-limit <名前> --five-hour-usd <金額|none> --weekly-usd <金額|none>
                                                    # 上限を変える。none で上限なし
+node src/cli.ts keys set-capture <名前> <on|off>   # 要求と応答を中身ごと残すか（画像を含む）。
+                                                   # ~/.local/state/llm-gateway/capture/<名前>/ に書く。消すのは手で
 ```
 
 - キーのファイルは `~/.config/llm-gateway/keys.toml`。保存するのは、名前、ハッシュ、作った日時、Web 検索を許すか、上限だけ

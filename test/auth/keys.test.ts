@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import {
   addKey, hashKey, isExpired, KEY_PREFIX, parseExpiry, parseIsoDateTime, parseKeyFile, readKeyFile, revokeKey, serializeKeyFile,
-  setExpiry, writeKeyFile,
+  setCapture, setExpiry, writeKeyFile,
 } from '../../src/auth/keys.ts';
 
 const run = promisify(execFile);
@@ -220,4 +220,15 @@ test('コマンドで期限付きで発行し、変え、なくせる', async ()
   } finally {
     await rm(home, { recursive: true, force: true });
   }
+});
+
+test('中身の記録の印を付けたり外したりでき、ファイルに書いて読み戻せる', () => {
+  const { records } = addKey([], 'phone', { webSearch: false, now: NOW });
+  const on = setCapture(records, 'phone', true);
+  assert.equal(on[0]?.capture, true);
+  assert.deepEqual(parseKeyFile(serializeKeyFile(on)), on);
+  const off = setCapture(on, 'phone', false);
+  assert.ok(!('capture' in off[0]!));
+  assert.ok(!serializeKeyFile(off).includes('capture'));
+  assert.equal(code(() => setCapture(records, 'laptop', true)), 'not_found');
 });

@@ -9,6 +9,7 @@ import { fileKeySource } from './auth/key-source.ts';
 import { ClaudeCliBackend } from './backends/claude-cli/backend.ts';
 import { KEYS_PATH, loadConfig } from './config.ts';
 import { createApp } from './http/app.ts';
+import { fileCaptureSink } from './http/capture.ts';
 import { CLIENT_DIR, loadClientFiles } from './http/client-files.ts';
 import type { Listener } from './http/auth.ts';
 import { stdoutLogger } from './http/log.ts';
@@ -33,7 +34,8 @@ async function main(): Promise<void> {
     logger: stdoutLogger,
   });
   const clientFiles = config.client.publicUrl === undefined ? undefined : await loadClientFiles(CLIENT_DIR, config.client.publicUrl);
-  const app = createApp({ config, keys, backend, logger: stdoutLogger, usage, ...(clientFiles === undefined ? {} : { clientFiles }) });
+  const capture = fileCaptureSink(config.capture.dir, stdoutLogger);
+  const app = createApp({ config, keys, backend, logger: stdoutLogger, usage, capture, ...(clientFiles === undefined ? {} : { clientFiles }) });
 
   const servers: Server[] = [];
   const ports: Record<Listener, number> = { direct: config.listen.directPort, tunnel: config.listen.tunnelPort };

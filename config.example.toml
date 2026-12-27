@@ -41,6 +41,10 @@ public_url = "https://llm.example.com"
 [admin]
 socket = "~/.local/state/llm-gateway/admin.sock"
 
+# 中身の記録（設計書10章「中身の記録」）。`keys set-capture <名前> on` で印を付けたキーの要求と応答を残す（省略したときの値）
+[capture]
+dir = "~/.local/state/llm-gateway/capture"
+
 # クライアントに見せるモデル名と、裏側での実際のモデル名の対応表。
 # id には "claude" か "anthropic" を含める（Claude Code の /model に出すため）
 [[models]]

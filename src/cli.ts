@@ -7,6 +7,8 @@
 //                                                             使用量の上限を変える（none で上限なし）
 //   node src/cli.ts keys set-expiry <名前> (--expires <日時|none> | --expires-in <期間>) [--json]
 //                                                             使用期限を変える（none で無期限）
+//   node src/cli.ts keys set-capture <名前> <on|off> [--json]
+//                                                             要求と応答を中身ごと残すかを変える（設計書10章「中身の記録」）
 //   node src/cli.ts usage [--json]                            キーごとの使用量（設定と帳簿を読むだけ）
 // 日時はオフセット付きの ISO 8601（2027-01-31T00:00+09:00）、期間は今からの時間数か日数（12h、30d）。
 // キーのファイルの変更は、動いているサーバーが次のリクエストで読み直す（設計書9章）。
@@ -17,7 +19,7 @@
 
 import { parseArgs } from 'node:util';
 import { keySummary as summary, keyUsageJson, SCHEMA_VERSION, type JsonOutput, type KeyUsageJson, type WindowJson } from './admin/json.ts';
-import { addKey, isExpired, KeyError, parseExpiry, readKeyFile, revokeKey, setExpiry, setLimits, writeKeyFile } from './auth/keys.ts';
+import { addKey, isExpired, KeyError, parseExpiry, readKeyFile, revokeKey, setCapture, setExpiry, setLimits, writeKeyFile } from './auth/keys.ts';
 import { KEYS_PATH, loadConfig } from './config.ts';
 import { readUsageFile, UsageLedger } from './usage/ledger.ts';
 
@@ -27,6 +29,7 @@ const USAGE = `usage:
   llm-gateway keys list [--json]
   llm-gateway keys set-limit <name> [--five-hour-usd <usd|none>] [--weekly-usd <usd|none>] [--json]
   llm-gateway keys set-expiry <name> (--expires <datetime|none> | --expires-in <duration>) [--json]
+  llm-gateway keys set-capture <name> <on|off> [--json]
   llm-gateway usage [--json]
 <datetime> is ISO 8601 with an offset (2027-01-31T00:00+09:00). <duration> is hours or days from now (12h, 30d).`;
 
@@ -45,7 +48,9 @@ async function main(argv: string[], json: boolean): Promise<void> {
       json: { type: 'boolean', default: false },
     },
   });
-  const [group, command, name, ...rest] = positionals;
+  const [group, command, name, ...more] = positionals;
+  // set-capture だけは、名前の後ろに on か off を取る
+  const [state, ...rest] = command === 'set-capture' ? more : [undefined, ...more];
   const limitFlags = values['five-hour-usd'] !== undefined || values['weekly-usd'] !== undefined;
   const expiryFlags = values.expires !== undefined || values['expires-in'] !== undefined;
   if (rest.length > 0) throw new UsageError();
@@ -94,7 +99,7 @@ async function main(argv: string[], json: boolean): Promise<void> {
         const l = summary(r).limits;
         const expires = r.expires === undefined ? 'none' : isExpired(r, now) ? `${r.expires}(expired)` : r.expires;
         process.stdout.write(
-          `${r.name}\tcreated=${r.created}\tweb_search=${r.webSearch}\tfive_hour_usd=${l.fiveHourUsd ?? 'none'}\tweekly_usd=${l.weeklyUsd ?? 'none'}\texpires=${expires}\n`,
+          `${r.name}\tcreated=${r.created}\tweb_search=${r.webSearch}\tfive_hour_usd=${l.fiveHourUsd ?? 'none'}\tweekly_usd=${l.weeklyUsd ?? 'none'}\texpires=${expires}${r.capture === true ? '\tcapture=on' : ''}\n`,
         );
       }
       return;
@@ -119,6 +124,15 @@ async function main(argv: string[], json: boolean): Promise<void> {
       const record = updated.find((r) => r.name === name)!;
       if (json) return output({ schemaVersion: SCHEMA_VERSION, key: summary(record) });
       process.stderr.write(`expiry of key "${name}" ${record.expires === undefined ? 'removed' : `set to ${record.expires}`}.\n`);
+      return;
+    }
+    case 'set-capture': {
+      if (name === undefined || (state !== 'on' && state !== 'off')) throw new UsageError();
+      const updated = setCapture(records, name, state === 'on');
+      await writeKeyFile(KEYS_PATH, updated);
+      const record = updated.find((r) => r.name === name)!;
+      if (json) return output({ schemaVersion: SCHEMA_VERSION, key: summary(record) });
+      process.stderr.write(`capture of key "${name}" turned ${state}.\n`);
       return;
     }
     default:

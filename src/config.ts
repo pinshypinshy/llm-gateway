@@ -88,6 +88,12 @@ const ConfigSchema = z
           .optional(),
       })
       .prefault({}),
+    capture: z
+      .strictObject({
+        /** 印を付けたキーの要求と応答を残すフォルダ（設計書10章「中身の記録」） */
+        dir: z.string().min(1).default('~/.local/state/llm-gateway/capture'),
+      })
+      .prefault({}),
     admin: z
       .strictObject({
         /** 管理の窓口の Unix ドメインソケット（設計書9章「管理画面からの操作」） */
@@ -128,6 +134,7 @@ export interface Config {
   readonly models: readonly ModelRoute[];
   readonly usage: { readonly weeklyReset: WeeklyReset; readonly file: string };
   readonly admin: { readonly socket: string };
+  readonly capture: { readonly dir: string };
   /** 省略すると、セットアップ用スクリプトを配らない */
   readonly client: { readonly publicUrl?: string };
 }
@@ -159,6 +166,7 @@ export function parseConfig(text: string): Config {
       file: expandHome(c.usage.file),
     },
     admin: { socket: expandHome(c.admin.socket) },
+    capture: { dir: expandHome(c.capture.dir) },
     client: c.client.public_url === undefined ? {} : { publicUrl: c.client.public_url },
   };
 }

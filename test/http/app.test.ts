@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { request as httpRequest } from 'node:http';
 import { afterEach, beforeEach, describe, test } from 'node:test';
-import { addKey } from '../../src/auth/keys.ts';
+import { addKey, setCapture } from '../../src/auth/keys.ts';
 import { BackendError } from '../../src/core/errors.ts';
 import type { RequestLog } from '../../src/core/log.ts';
 import { parseSse, startTestApp, testKeys, textOf, type TestApp } from '../helpers/app.ts';
@@ -378,5 +378,52 @@ describe('記録', () => {
     assert.deepEqual(log?.usage, { inputTokens: 100, outputTokens: 20, cacheReadInputTokens: 80, cacheCreationInputTokens: 0 });
     const all = JSON.stringify(app.logs);
     for (const secret of ['秘密の質問', '秘密の答え', keys.plainKey]) assert.ok(!all.includes(secret), secret);
+  });
+});
+
+describe('中身の記録', () => {
+  test('印を付けたキーは、届いた本文と返したメッセージを残す。ストリームでもまとめた形で残す', async () => {
+    await app.close();
+    app = await startTestApp({ backend, keys: setCapture(keys.records, 'plain', true) });
+    backend.enqueue(...textReply('ストリームの答え'));
+    const streamed = await post('/v1/messages', body({ stream: true, system: '例の指示' }));
+    await streamed.text();
+    backend.enqueue(...textReply('まとめた答え'));
+    await (await post('/v1/messages', body())).json();
+
+    assert.equal(app.captures.length, 2);
+    const [first, second] = app.captures as unknown as [Record<string, any>, Record<string, any>];
+    assert.equal(first['keyName'], 'plain');
+    assert.equal(first['status'], 200);
+    assert.equal(first['request'].system, '例の指示');
+    assert.equal(first['request'].messages[0].content, 'こんにちは');
+    assert.equal(first['response'].content[0].text, 'ストリームの答え');
+    assert.equal(second['response'].content[0].text, 'まとめた答え');
+    // ふだんの記録には、中身を残さない
+    assert.ok(!JSON.stringify(app.logs).includes('ストリームの答え'));
+  });
+
+  test('断った要求は、本文とエラーを残す', async () => {
+    await app.close();
+    app = await startTestApp({ backend, keys: setCapture(keys.records, 'plain', true) });
+    const res = await post('/v1/messages', body({ model: 'claude-unknown' }));
+    assert.equal(res.status, 404);
+    await res.text();
+    const [record] = app.captures as unknown as [Record<string, any>];
+    assert.equal(record['status'], 404);
+    assert.equal(record['request'].model, 'claude-unknown');
+    assert.equal(record['error'].error.type, 'not_found_error');
+    assert.equal(record['response'], undefined);
+  });
+
+  test('印のないキーと、/v1/messages 以外は残さない', async () => {
+    backend.enqueue(...textReply('ok'));
+    await (await post('/v1/messages', body())).json();
+    await app.close();
+    app = await startTestApp({ backend, keys: setCapture(keys.records, 'plain', true) });
+    await (await fetch(app.directUrl + '/v1/models', { headers: { 'x-api-key': keys.plainKey } })).text();
+    backend.enqueue(...textReply('ok'));
+    await (await post('/v1/messages', body(), { 'x-api-key': keys.searchKey })).text();
+    assert.equal(app.captures.length, 0);
   });
 });

@@ -81,3 +81,24 @@ test('usage で、いまあるキーの枠ごとの使用量と1時間ごとの�
   assert.equal(list[0]?.hourly.length, 1);
   assert.equal(used.out['schemaVersion'], 2);
 });
+
+test('keys set-capture で中身の記録の印を付けたり外したりし、ほかの項目は変えない', async () => {
+  await json('keys', 'add', 'phone');
+  await json('keys', 'set-limit', 'phone', '--weekly-usd', '20');
+  assert.equal((await json('keys', 'set-capture', 'phone', 'on')).code, 0);
+  const path = join(home, '.config', 'llm-gateway', 'keys.toml');
+  const [on] = await readKeyFile(path);
+  assert.equal(on?.capture, true);
+  assert.deepEqual(on?.limits, { weeklyUsd: 20 });
+  const list = await run(process.execPath, [cli, 'keys', 'list'], { env: { ...process.env, HOME: home } });
+  assert.match(list.stdout, /\tcapture=on\n/);
+  await json('keys', 'set-capture', 'phone', 'off');
+  const [off] = await readKeyFile(path);
+  assert.equal(off?.capture, undefined);
+
+  const codeOf = (r: { out: Record<string, unknown> }): unknown => (r.out['error'] as { code: string } | undefined)?.code;
+  assert.equal(codeOf(await json('keys', 'set-capture', 'phone')), 'usage');
+  assert.equal(codeOf(await json('keys', 'set-capture', 'phone', 'yes')), 'usage');
+  assert.equal(codeOf(await json('keys', 'set-capture', 'laptop', 'on')), 'not_found');
+  assert.equal(codeOf(await json('keys', 'list', 'phone', 'on')), 'usage');
+});
